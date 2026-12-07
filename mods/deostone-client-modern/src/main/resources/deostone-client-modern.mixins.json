@@ -1,0 +1,23 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "io.deostone.modern.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "CameraZoomMixin",
+    "CrosshairMixin",
+    "KeyMappingAccessor",
+    "KeyMappingMixin",
+    "LightmapFullbrightMixin",
+    "LowFireMixin",
+    "MouseScrollMixin",
+    "NickHiderChatMixin",
+    "NickHiderNameTagMixin",
+    "NickHiderTabMixin",
+    "ReducedHurtCamMixin",
+    "TotemPopMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

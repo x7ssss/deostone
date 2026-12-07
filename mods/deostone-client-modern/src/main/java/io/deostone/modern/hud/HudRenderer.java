@@ -1,0 +1,334 @@
+package io.deostone.modern.hud;
+
+import io.deostone.modern.module.DeostoneModule;
+import io.deostone.modern.module.ModuleRegistry;
+import io.deostone.modern.ui.Theme;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+
+import java.util.Collection;
+
+public final class HudRenderer {
+    private static final EquipmentSlot[] ARMOR_SLOTS = {
+            EquipmentSlot.HEAD,
+            EquipmentSlot.CHEST,
+            EquipmentSlot.LEGS,
+            EquipmentSlot.FEET
+    };
+    private static final int[] SAMPLE_DURABILITY_PCT = {96, 88, 92, 84};
+    private static final String[] SAMPLE_POTIONS = {"Speed II 1:42", "Strength 2:15"};
+    private static final int TOTEM_WIDTH = 44;
+    private static final int TOTEM_HEIGHT = 20;
+
+    private static ItemStack[] sampleArmor;
+    private static ItemStack potionIcon;
+    private static ItemStack totemIcon;
+
+    private static ItemStack[] getSampleArmor() {
+        if (sampleArmor == null) {
+            sampleArmor = new ItemStack[]{
+                    new ItemStack(Items.DIAMOND_HELMET),
+                    new ItemStack(Items.DIAMOND_CHESTPLATE),
+                    new ItemStack(Items.DIAMOND_LEGGINGS),
+                    new ItemStack(Items.DIAMOND_BOOTS)
+            };
+        }
+        return sampleArmor;
+    }
+
+    private static ItemStack getPotionIcon() {
+        if (potionIcon == null) {
+            potionIcon = new ItemStack(Items.POTION);
+        }
+        return potionIcon;
+    }
+
+    private static ItemStack getTotemIcon() {
+        if (totemIcon == null) {
+            totemIcon = new ItemStack(Items.TOTEM_OF_UNDYING);
+        }
+        return totemIcon;
+    }
+
+    private final ModuleRegistry registry;
+    private final HudTelemetryBuffer telemetryBuffer = new HudTelemetryBuffer();
+    private final KeystrokesOverlay keystrokesOverlay = new KeystrokesOverlay();
+    private final StringBuilder combatBuf = new StringBuilder(32);
+
+    private int lastTelemetryWidth = 128;
+    private int lastTelemetryHeight = 28;
+    private int lastCombatWidth = 112;
+    private int lastCombatHeight = 58;
+
+    public HudRenderer(ModuleRegistry registry) {
+        this.registry = registry;
+    }
+
+    public void renderInGame(GuiGraphicsExtractor g) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) {
+            return;
+        }
+        if (mc.gui.screen() instanceof HudEditorScreen) {
+            return; // HudEditorScreen renders interactive preview boxes
+        }
+
+        DeostoneModule telemetry = registry.get(ModuleRegistry.HUD_TELEMETRY);
+        if (telemetry != null && telemetry.isEnabled()) {
+            renderTelemetry(g, mc, telemetry.state().hudX, telemetry.state().hudY, 1.0f, false);
+        }
+
+        DeostoneModule combat = registry.get(ModuleRegistry.HUD_COMBAT_STATUS);
+        if (combat != null && combat.isEnabled()) {
+            renderCombatStatus(g, mc, combat.state().hudX, combat.state().hudY, 1.0f, false);
+        }
+
+        DeostoneModule keystrokes = registry.get(ModuleRegistry.KEYSTROKES);
+        if (keystrokes != null && keystrokes.isEnabled()) {
+            renderKeystrokes(g, mc, keystrokes.state().hudX, keystrokes.state().hudY, 1.0f, false);
+        }
+
+        DeostoneModule totem = registry.get(ModuleRegistry.TOTEM_COUNTER);
+        if (totem != null && totem.isEnabled()) {
+            renderTotemCounter(g, mc, totem.state().hudX, totem.state().hudY, 1.0f, false);
+        }
+    }
+
+    public void renderTelemetry(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
+        LocalPlayer player = mc.player;
+        Font font = mc.font;
+        DeostoneModule mod = registry.get(ModuleRegistry.HUD_TELEMETRY);
+        boolean showFps = mod == null || mod.state().showFps;
+        boolean showPing = mod == null || mod.state().showPing;
+        boolean showCoords = mod == null || mod.state().showCoords;
+        boolean showFacing = mod != null && mod.state().showFacing;
+
+        int ping = -1;
+        if (player != null && mc.getConnection() != null) {
+            PlayerInfo info = mc.getConnection().getPlayerInfo(player.getUUID());
+            if (info != null) {
+                ping = info.getLatency();
+            }
+        }
+        String top = telemetryBuffer.updateTopLine(mc.getFps(), ping, System.currentTimeMillis(), showFps, showPing);
+        String pos = player != null
+                ? telemetryBuffer.updatePosLine(player.getBlockX(), player.getBlockY(), player.getBlockZ(), player.getYRot(), showCoords, showFacing)
+                : telemetryBuffer.updatePosLine(0, 0, 0, 0.0f, showCoords, showFacing);
+
+        boolean hasTop = !top.isEmpty();
+        boolean hasPos = !pos.isEmpty();
+        if (!hasTop && !hasPos) {
+            if (!editorPreview) {
+                return;
+            }
+            top = "Telemetry";
+            hasTop = true;
+        }
+
+        int w = Math.max(hasTop ? font.width(top) : 0, hasPos ? font.width(pos) : 0) + 12;
+        int h = (hasTop && hasPos) ? 26 : 16;
+        lastTelemetryWidth = w;
+        lastTelemetryHeight = h;
+
+        Theme.drawBorderedRect(
+                g,
+                x,
+                y,
+                w,
+                h,
+                Theme.withAlpha(Theme.HUD_BG, alpha),
+                Theme.withAlpha(Theme.BORDER, alpha)
+        );
+        if (hasTop && hasPos) {
+            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), false);
+            g.text(font, pos, x + 6, y + 14, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), false);
+        } else if (hasTop) {
+            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), false);
+        } else {
+            g.text(font, pos, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), false);
+        }
+    }
+
+    public void renderKeystrokes(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
+        keystrokesOverlay.render(g, mc, x, y, alpha, editorPreview);
+    }
+
+    public void renderCombatStatus(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
+        LocalPlayer player = mc.player;
+        Font font = mc.font;
+
+        int armorCount = 0;
+        if (player != null) {
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                if (!player.getItemBySlot(slot).isEmpty()) {
+                    armorCount++;
+                }
+            }
+        }
+        Collection<MobEffectInstance> effects = player != null ? player.getActiveEffects() : java.util.List.of();
+
+        if (!editorPreview && armorCount == 0 && effects.isEmpty()) {
+            return;
+        }
+
+        boolean showSampleArmor = editorPreview && armorCount == 0;
+        boolean showSampleEffects = editorPreview && effects.isEmpty();
+        int shownArmor = showSampleArmor ? getSampleArmor().length : armorCount;
+        int effectLines = showSampleEffects ? SAMPLE_POTIONS.length : Math.min(3, effects.size());
+
+        int armorRowW = shownArmor > 0 ? shownArmor * 24 + 8 : 0;
+        int rowW = Math.max(108, armorRowW);
+        int armorH = shownArmor > 0 ? 27 : 4;
+        int h = Math.max(22, armorH + effectLines * 16 + (effectLines > 0 ? 3 : 0));
+        lastCombatWidth = rowW;
+        lastCombatHeight = h;
+
+        Theme.drawBorderedRect(
+                g,
+                x,
+                y,
+                rowW,
+                h,
+                Theme.withAlpha(Theme.HUD_BG, alpha),
+                Theme.withAlpha(Theme.BORDER, alpha)
+        );
+
+        int ix = x + 5;
+        if (player != null && armorCount > 0) {
+            for (EquipmentSlot slot : ARMOR_SLOTS) {
+                ItemStack stack = player.getItemBySlot(slot);
+                if (stack.isEmpty()) {
+                    continue;
+                }
+                g.item(stack, ix, y + 2);
+                if (stack.isDamageableItem() && stack.getMaxDamage() > 0) {
+                    int rem = Math.max(0, stack.getMaxDamage() - stack.getDamageValue());
+                    int pct = Math.max(0, Math.min(100, Math.round((rem * 100.0f) / stack.getMaxDamage())));
+                    combatBuf.setLength(0);
+                    combatBuf.append(pct).append('%');
+                    int col = pct <= 25 ? Theme.ACCENT : Theme.TEXT_PRIMARY;
+                    g.text(font, combatBuf.toString(), ix + 1, y + 17, Theme.withAlpha(col, alpha), true);
+                }
+                ix += 24;
+            }
+        } else if (showSampleArmor) {
+            ItemStack[] sampleArmorItems = getSampleArmor();
+            for (int i = 0; i < sampleArmorItems.length; i++) {
+                g.item(sampleArmorItems[i], ix, y + 2);
+                combatBuf.setLength(0);
+                combatBuf.append(SAMPLE_DURABILITY_PCT[i]).append('%');
+                g.text(font, combatBuf.toString(), ix + 1, y + 17, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), true);
+                ix += 24;
+            }
+        }
+
+        int ey = y + armorH;
+        if (showSampleEffects) {
+            for (String sample : SAMPLE_POTIONS) {
+                g.item(getPotionIcon(), x + 5, ey);
+                g.text(font, sample, x + 23, ey + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), false);
+                ey += 16;
+            }
+        } else {
+            int shown = 0;
+            for (MobEffectInstance inst : effects) {
+                if (shown >= 3) {
+                    break;
+                }
+                int secs = Math.max(0, inst.getDuration() / 20);
+                int mins = secs / 60;
+                int remS = secs % 60;
+                combatBuf.setLength(0);
+                String effName = inst.getEffect().value().getDisplayName().getString();
+                if (effName.length() > 11) {
+                    combatBuf.append(effName, 0, 11);
+                } else {
+                    combatBuf.append(effName);
+                }
+                combatBuf.append(' ').append(mins).append(':');
+                if (remS < 10) {
+                    combatBuf.append('0');
+                }
+                combatBuf.append(remS);
+                g.item(getPotionIcon(), x + 5, ey);
+                g.text(font, combatBuf.toString(), x + 23, ey + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), false);
+                ey += 16;
+                shown++;
+            }
+        }
+    }
+
+    public void renderTotemCounter(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
+        LocalPlayer player = mc.player;
+        Font font = mc.font;
+
+        int count = 0;
+        if (player != null) {
+            Inventory inv = player.getInventory();
+            int size = inv.getContainerSize();
+            for (int i = 0; i < size; i++) {
+                ItemStack stack = inv.getItem(i);
+                if (!stack.isEmpty() && stack.is(Items.TOTEM_OF_UNDYING)) {
+                    count += stack.getCount();
+                }
+            }
+        }
+        if (editorPreview && count == 0) {
+            count = 4;
+        }
+
+        DeostoneModule mod = registry.get(ModuleRegistry.TOTEM_COUNTER);
+        boolean popAlertEnabled = mod == null || mod.state().totemPopAlert;
+        boolean recentlyPopped = !editorPreview && popAlertEnabled
+                && (System.currentTimeMillis() - registry.lastTotemPopMs() < 1500L);
+
+        int w = recentlyPopped ? 72 : TOTEM_WIDTH;
+        int h = TOTEM_HEIGHT;
+
+        Theme.drawBorderedRect(
+                g,
+                x,
+                y,
+                w,
+                h,
+                Theme.withAlpha(Theme.HUD_BG, alpha),
+                Theme.withAlpha(recentlyPopped ? Theme.ACCENT : Theme.BORDER, alpha)
+        );
+
+        g.item(getTotemIcon(), x + 4, y + 2);
+        int countColor = count <= 1 ? Theme.ACCENT : Theme.TEXT_PRIMARY;
+        combatBuf.setLength(0);
+        combatBuf.append('x').append(count);
+        g.text(font, combatBuf.toString(), x + 23, y + 6, Theme.withAlpha(countColor, alpha), true);
+
+        if (recentlyPopped) {
+            g.text(font, "POP", x + 46, y + 6, Theme.withAlpha(Theme.ACCENT, alpha), true);
+        }
+    }
+
+    public int widthFor(String id) {
+        return switch (id) {
+            case ModuleRegistry.HUD_TELEMETRY -> lastTelemetryWidth;
+            case ModuleRegistry.KEYSTROKES -> KeystrokesOverlay.WIDTH;
+            case ModuleRegistry.TOTEM_COUNTER -> TOTEM_WIDTH;
+            default -> lastCombatWidth;
+        };
+    }
+
+    public int heightFor(String id) {
+        return switch (id) {
+            case ModuleRegistry.HUD_TELEMETRY -> lastTelemetryHeight;
+            case ModuleRegistry.KEYSTROKES -> KeystrokesOverlay.HEIGHT;
+            case ModuleRegistry.TOTEM_COUNTER -> TOTEM_HEIGHT;
+            default -> lastCombatHeight;
+        };
+    }
+}

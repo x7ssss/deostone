@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "deostone-client",
+  "version": "${version}",
+  "name": "Deostone Client",
+  "description": "Zero-bloat Ornithe 1.8.9 PvP, compliance, and HUD client mod for Deostone.",
+  "authors": [
+    "Deostone"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client-init": [
+      "io.deostone.client.DeostoneClientMod"
+    ]
+  },
+  "mixins": [
+    "deostone-client.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "1.8.9",
+    "java": ">=21",
+    "osl-core": "*",
+    "osl-entrypoints": "*",
+    "osl-keybinds": "*",
+    "osl-lifecycle-events": "*"
+  }
+}

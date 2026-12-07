@@ -1,0 +1,4 @@
+- Shell is Windows PowerShell. Always pipe verbose build/test output through `2>&1 | Select-Object -Last 40` and use `-q` / targeted crate flags (`cargo test -p <crate>`) while iterating.
+- Never read full lockfiles, `target/`, or unrelated crates. Read only the specific files or line ranges needed.
+- Keep responses concise: report modified files and test pass/fail status only.
+- At the end of each milestone, update `.agents/handoff.md` (max 20 lines) with completed files, remaining TODOs, and the next single action.

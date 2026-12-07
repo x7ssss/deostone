@@ -1,0 +1,19 @@
+# Rust / Cargo build artifacts
+/target/
+**/target/
+
+# Java / Gradle build & runtime artifacts
+**/build/
+**/.gradle/
+**/run/
+
+# Local runtime data & logs
+deostone-data/
+*.log
+
+# Secrets / environment
+.env
+
+# OS metadata
+.DS_Store
+Thumbs.db

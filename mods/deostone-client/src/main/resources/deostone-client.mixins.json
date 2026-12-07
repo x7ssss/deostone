@@ -1,0 +1,34 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "io.deostone.client.mixin",
+  "plugin": "io.deostone.client.mixin.DeostoneMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ArrowEntityAccessor",
+    "MixinArrowRenderer",
+    "MixinBlockEntityRenderDispatcher",
+    "MixinChatGui",
+    "MixinChatScreen",
+    "MixinEntityCamera",
+    "MixinEntityRenderDispatcher",
+    "MixinGameGui",
+    "MixinGameRenderer",
+    "MixinItemEntityRenderer",
+    "MixinItemInHandRenderer",
+    "MixinLanguageSelectionListWidget",
+    "MixinLivingEntityLook",
+    "MixinLivingEntityRenderer",
+    "MixinLocalClientPlayerEntity",
+    "MixinMinecraft",
+    "MixinMinecraftWorldSwap",
+    "MixinParticleManager",
+    "MixinPrimedTntRenderer",
+    "MixinSoundManager",
+    "MixinWorld",
+    "MixinWorldRenderer"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

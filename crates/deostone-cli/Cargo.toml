@@ -1,0 +1,15 @@
+[package]
+name = "deostone-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal CLI for deostone hardware probing and profile verification"
+
+[[bin]]
+name = "deostone"
+path = "src/main.rs"
+
+[dependencies]
+deostone-launch = { path = "../deostone-launch" }
+deostone-probe = { path = "../deostone-probe" }
+serde_json = "1.0"

@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  build-mods:
+    name: Build Client Mods
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Eclipse Temurin 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "25"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build deostone-client (1.8.9 Ornithe)
+        working-directory: mods/deostone-client
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+
+      - name: Build deostone-client-modern (26.3 Fabric)
+        working-directory: mods/deostone-client-modern
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+
+      - name: Stage remapped client JARs
+        run: |
+          mkdir -p bundled-mods
+          find mods/deostone-client/build/libs -maxdepth 1 -type f -name "deostone-client-*.jar" ! -name "*-sources.jar" ! -name "*-dev.jar" -exec cp {} bundled-mods/ \;
+          find mods/deostone-client-modern/build/libs -maxdepth 1 -type f -name "deostone-client-modern-*.jar" ! -name "*-sources.jar" ! -name "*-dev.jar" -exec cp {} bundled-mods/ \;
+          ls -la bundled-mods
+
+      - name: Upload bundled-mods artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundled-mods
+          path: bundled-mods/*.jar
+
+  package:
+    name: Build & Package (${{ matrix.target }})
+    needs: [test, build-mods]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+            artifact: deostone-windows-x64.zip
+          - os: ubuntu-latest
+            target: linux-x64
+            artifact: deostone-linux-x64.tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p deostone-gui -p deostone-cli
+
+      - name: Download bundled client mods
+        uses: actions/download-artifact@v4
+        with:
+          name: bundled-mods
+          path: bundled-mods
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/bundled-mods | Out-Null
+          Copy-Item target/release/deostone-gui.exe dist/
+          Copy-Item target/release/deostone.exe dist/
+          Copy-Item bundled-mods/*.jar dist/bundled-mods/
+          Copy-Item README.md dist/
+          Copy-Item LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath deostone-windows-x64.zip -Force
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/bundled-mods
+          cp target/release/deostone-gui dist/
+          cp target/release/deostone dist/
+          cp crates/deostone-gui/assets/deostone.png dist/
+          cp bundled-mods/*.jar dist/bundled-mods/
+          cp README.md dist/
+          cp LICENSE dist/
+          tar -czf deostone-linux-x64.tar.gz -C dist .
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.artifact }}
