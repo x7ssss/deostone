@@ -5,9 +5,11 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "CameraZoomMixin",
+    "ClientClockTimeMixin",
     "CrosshairMixin",
     "KeyMappingAccessor",
     "KeyMappingMixin",
+    "LevelWeatherMixin",
     "LightmapFullbrightMixin",
     "LowFireMixin",
     "MouseScrollMixin",
@@ -15,6 +17,7 @@
     "NickHiderNameTagMixin",
     "NickHiderTabMixin",
     "ReducedHurtCamMixin",
+    "ScreenClarityMixin",
     "TotemPopMixin"
   ],
   "injectors": {

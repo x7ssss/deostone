@@ -1,5 +1,6 @@
 package io.deostone.modern.hud;
 
+import io.deostone.modern.config.ProfileConfig;
 import io.deostone.modern.module.DeostoneModule;
 import io.deostone.modern.module.ModuleRegistry;
 import io.deostone.modern.ui.Theme;
@@ -60,7 +61,9 @@ public final class HudRenderer {
 
     private final ModuleRegistry registry;
     private final HudTelemetryBuffer telemetryBuffer = new HudTelemetryBuffer();
+    private final HudTelemetryBuffer previewTelemetryBuffer = new HudTelemetryBuffer();
     private final KeystrokesOverlay keystrokesOverlay = new KeystrokesOverlay();
+    private final KeystrokesOverlay previewKeystrokesOverlay = new KeystrokesOverlay();
     private final StringBuilder combatBuf = new StringBuilder(32);
 
     private int lastTelemetryWidth = 128;
@@ -110,6 +113,7 @@ public final class HudRenderer {
         boolean showPing = mod == null || mod.state().showPing;
         boolean showCoords = mod == null || mod.state().showCoords;
         boolean showFacing = mod != null && mod.state().showFacing;
+        boolean hideBg = mod != null && mod.state().hideBackground;
 
         int ping = -1;
         if (player != null && mc.getConnection() != null) {
@@ -138,27 +142,90 @@ public final class HudRenderer {
         lastTelemetryWidth = w;
         lastTelemetryHeight = h;
 
-        Theme.drawBorderedRect(
-                g,
-                x,
-                y,
-                w,
-                h,
-                Theme.withAlpha(Theme.HUD_BG, alpha),
-                Theme.withAlpha(Theme.BORDER, alpha)
-        );
+        drawTelemetryBox(g, font, x, y, w, h, top, pos, hasTop, hasPos, hideBg, alpha);
+    }
+
+    public void renderTelemetryPreview(
+            GuiGraphicsExtractor g,
+            Font font,
+            int boxX,
+            int boxY,
+            int boxW,
+            int boxH,
+            ProfileConfig.ModuleState state
+    ) {
+        boolean showFps = state == null || state.showFps;
+        boolean showPing = state == null || state.showPing;
+        boolean showCoords = state == null || state.showCoords;
+        boolean showFacing = state != null && state.showFacing;
+        boolean hideBg = state != null && state.hideBackground;
+
+        String top = previewTelemetryBuffer.updateTopLine(240, 18, System.currentTimeMillis(), showFps, showPing);
+        String pos = previewTelemetryBuffer.updatePosLine(109, 64, 254, 180.0f, showCoords, showFacing);
+
+        boolean hasTop = !top.isEmpty();
+        boolean hasPos = !pos.isEmpty();
+        if (!hasTop && !hasPos) {
+            g.centeredText(font, "Telemetry hidden (enable a line)", boxX + boxW / 2, boxY + (boxH - 8) / 2, Theme.TEXT_SECONDARY);
+            return;
+        }
+
+        int w = Math.max(hasTop ? font.width(top) : 0, hasPos ? font.width(pos) : 0) + 12;
+        int h = (hasTop && hasPos) ? 26 : 16;
+        int drawX = boxX + (boxW - w) / 2;
+        int drawY = boxY + (boxH - h) / 2;
+        drawTelemetryBox(g, font, drawX, drawY, w, h, top, pos, hasTop, hasPos, hideBg, 1.0f);
+    }
+
+    private static void drawTelemetryBox(
+            GuiGraphicsExtractor g,
+            Font font,
+            int x,
+            int y,
+            int w,
+            int h,
+            String top,
+            String pos,
+            boolean hasTop,
+            boolean hasPos,
+            boolean hideBg,
+            float alpha
+    ) {
+        if (!hideBg) {
+            Theme.drawBorderedRect(
+                    g,
+                    x,
+                    y,
+                    w,
+                    h,
+                    Theme.withAlpha(Theme.HUD_BG, alpha),
+                    Theme.withAlpha(Theme.BORDER, alpha)
+            );
+        }
         if (hasTop && hasPos) {
-            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), false);
-            g.text(font, pos, x + 6, y + 14, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), false);
+            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), hideBg);
+            g.text(font, pos, x + 6, y + 14, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), hideBg);
         } else if (hasTop) {
-            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), false);
+            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), hideBg);
         } else {
-            g.text(font, pos, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), false);
+            g.text(font, pos, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), hideBg);
         }
     }
 
     public void renderKeystrokes(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
-        keystrokesOverlay.render(g, mc, x, y, alpha, editorPreview);
+        DeostoneModule mod = registry.get(ModuleRegistry.KEYSTROKES);
+        ProfileConfig.ModuleState state = mod != null ? mod.state() : null;
+        keystrokesOverlay.render(g, mc, registry.config(), state, x, y, alpha, editorPreview, false);
+    }
+
+    public void renderKeystrokesPreview(
+            GuiGraphicsExtractor g,
+            Minecraft mc,
+            int x,
+            int y,
+            ProfileConfig.ModuleState state
+    ) {
+        previewKeystrokesOverlay.render(g, mc, registry.config(), state, x, y, 1.0f, false, true);
     }
 
     public void renderCombatStatus(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
@@ -326,7 +393,10 @@ public final class HudRenderer {
     public int heightFor(String id) {
         return switch (id) {
             case ModuleRegistry.HUD_TELEMETRY -> lastTelemetryHeight;
-            case ModuleRegistry.KEYSTROKES -> KeystrokesOverlay.HEIGHT;
+            case ModuleRegistry.KEYSTROKES -> {
+                DeostoneModule mod = registry.get(ModuleRegistry.KEYSTROKES);
+                yield KeystrokesOverlay.heightFor(mod != null ? mod.state() : null);
+            }
             case ModuleRegistry.TOTEM_COUNTER -> TOTEM_HEIGHT;
             default -> lastCombatHeight;
         };

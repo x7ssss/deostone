@@ -3,7 +3,7 @@
   "id": "deostone-client-modern",
   "version": "${version}",
   "name": "Deostone Client Modern",
-  "description": "Minimalist performance and QoL client mod for unobfuscated Minecraft 26.3.",
+  "description": "Minimalist performance and QoL client mod for unobfuscated Minecraft 26.3+.",
   "authors": ["Deostone"],
   "license": "MIT",
   "environment": "client",
@@ -17,7 +17,7 @@
   ],
   "depends": {
     "fabricloader": ">=0.20.1",
-    "minecraft": "~26.3",
+    "minecraft": ">=26.3",
     "java": ">=25",
     "fabric-api": "*"
   }

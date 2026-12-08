@@ -29,6 +29,8 @@ public final class ModuleRegistry {
     public static final String NICK_HIDER = "nick_hider";
     public static final String PVP_VISUALS = "pvp_visuals";
     public static final String TOTEM_COUNTER = "totem_counter";
+    public static final String SCREEN_CLARITY = "screen_clarity";
+    public static final String TIME_CHANGER = "time_changer";
 
     private final ProfileConfig config;
     private final ServerPolicyGate policyGate = new ServerPolicyGate();
@@ -100,7 +102,7 @@ public final class ModuleRegistry {
                 ZOOM,
                 "Zoom",
                 "Hold C to zoom with scroll-wheel depth and smooth transition.",
-                Category.PVP,
+                Category.QOL,
                 false,
                 true,
                 0,
@@ -110,7 +112,7 @@ public final class ModuleRegistry {
                 FULLBRIGHT,
                 "Fullbright",
                 "Client-side brightness boost (auto-pauses when Iris shaders are active).",
-                Category.PERFORMANCE,
+                Category.QOL,
                 false,
                 true,
                 0,
@@ -130,7 +132,7 @@ public final class ModuleRegistry {
                 SNAPLOOK,
                 "SnapLook",
                 "Hold V (configurable) for instant third-person rear view; snaps back on release.",
-                Category.PVP,
+                Category.QOL,
                 false,
                 true,
                 0,
@@ -165,6 +167,26 @@ public final class ModuleRegistry {
                 false,
                 8,
                 156
+        );
+        register(
+                SCREEN_CLARITY,
+                "Screen Clarity",
+                "Removes carved pumpkin blur and optional screen-edge vignette.",
+                Category.QOL,
+                false,
+                true,
+                0,
+                0
+        );
+        register(
+                TIME_CHANGER,
+                "Time & Weather",
+                "Client-side visual time of day and weather presets.",
+                Category.QOL,
+                false,
+                false,
+                0,
+                0
         );
     }
 
@@ -232,6 +254,34 @@ public final class ModuleRegistry {
 
     public long lastTotemPopMs() {
         return lastTotemPopMs;
+    }
+
+    public long resolveTimeOverrideTicks() {
+        if (!isEnabled(TIME_CHANGER)) {
+            return -1L;
+        }
+        DeostoneModule mod = get(TIME_CHANGER);
+        String preset = mod != null && mod.state().timePreset != null ? mod.state().timePreset : "Server";
+        return switch (preset) {
+            case "Day" -> 1000L;
+            case "Noon" -> 6000L;
+            case "Sunset" -> 12500L;
+            case "Midnight" -> 18000L;
+            default -> -1L;
+        };
+    }
+
+    public float resolveRainOverride() {
+        if (!isEnabled(TIME_CHANGER)) {
+            return -1.0f;
+        }
+        DeostoneModule mod = get(TIME_CHANGER);
+        String preset = mod != null && mod.state().weatherPreset != null ? mod.state().weatherPreset : "Server";
+        return switch (preset) {
+            case "Clear" -> 0.0f;
+            case "Rain" -> 1.0f;
+            default -> -1.0f;
+        };
     }
 
     public boolean isZoomHeld() {

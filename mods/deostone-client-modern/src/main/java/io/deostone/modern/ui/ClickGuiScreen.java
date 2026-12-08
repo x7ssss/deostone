@@ -5,6 +5,7 @@ import io.deostone.modern.config.ProfileConfig;
 import io.deostone.modern.hud.CrosshairRenderer;
 import io.deostone.modern.hud.HudEditorScreen;
 import io.deostone.modern.hud.HudRenderer;
+import io.deostone.modern.hud.KeystrokesOverlay;
 import io.deostone.modern.module.Category;
 import io.deostone.modern.module.DeostoneModule;
 import io.deostone.modern.module.ModuleRegistry;
@@ -25,9 +26,10 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntSupplier;
 
 /**
- * Matte-Dark Red Right-Shift ClickGUI backed by native Screen widgets (addRenderableWidget).
+ * Matte-Dark Right-Shift ClickGUI backed by native Screen widgets (addRenderableWidget).
  */
 public final class ClickGuiScreen extends Screen {
     private static final Logger LOGGER = LoggerFactory.getLogger("Deostone");
@@ -35,10 +37,17 @@ public final class ClickGuiScreen extends Screen {
     private static final int MAX_PANEL_H = 300;
     private static final int BTN_IDLE = 0xFF18181B;
     private static final int BTN_HOVER = 0xFF23232A;
-    private static final int BTN_ACTIVE = 0xFFC93B3B;
     private static final int BTN_BORDER = 0xFF27272A;
     private static final String[] CROSSHAIR_SHAPES = {"Cross", "Dot", "Cross+Dot"};
     private static final String[] CROSSHAIR_COLORS = {"White", "Red", "Cyan", "Green"};
+    private static final String[] TIME_PRESETS = {"Server", "Day", "Noon", "Sunset", "Midnight"};
+    private static final String[] WEATHER_PRESETS = {"Server", "Clear", "Rain"};
+
+    private enum ButtonStyle {
+        PILL,
+        TAB,
+        OUTLINE
+    }
 
     private final ModuleRegistry registry;
     private final HudRenderer hudRenderer;
@@ -99,7 +108,7 @@ public final class ClickGuiScreen extends Screen {
         layoutPy = Math.max(4, (height - layoutPh) / 2);
         layoutHdrH = headerH(layoutPx, layoutPw);
 
-        // Top bar: Search EditBox + Clean: ON/OFF + Edit HUD
+        // Top bar: Search EditBox + Theme + Clean: ON/OFF + Edit HUD
         searchBoxX = searchX(layoutPx, layoutPw);
         searchBoxY = searchY(layoutPx, layoutPy, layoutPw);
         searchBoxW = searchW(layoutPx, layoutPw);
@@ -142,6 +151,24 @@ public final class ClickGuiScreen extends Screen {
             }
         }
 
+        String activeTheme = Theme.normalizePreset(registry.config().theme);
+        addRenderableWidget(new MatteButton(
+                themeBtnX(layoutPx, layoutPw),
+                layoutPy + 7,
+                themeBtnW(layoutPw),
+                18,
+                activeTheme,
+                "Theme: " + activeTheme,
+                false,
+                ButtonStyle.PILL,
+                () -> Theme.accent(registry.config()),
+                () -> {
+                    registry.config().theme = Theme.nextPreset(registry.config().theme);
+                    registry.config().save();
+                    rebuildWidgets();
+                }
+        ));
+
         boolean clean = registry.config().cleanView;
         String cleanLabel = clean ? "Clean: ON" : "Clean: OFF";
         addRenderableWidget(new MatteButton(
@@ -152,7 +179,8 @@ public final class ClickGuiScreen extends Screen {
                 cleanLabel,
                 cleanLabel,
                 clean,
-                0,
+                ButtonStyle.PILL,
+                null,
                 () -> {
                     registry.config().cleanView = !registry.config().cleanView;
                     registry.config().save();
@@ -168,7 +196,8 @@ public final class ClickGuiScreen extends Screen {
                 "Edit HUD",
                 "Edit HUD",
                 false,
-                0,
+                ButtonStyle.OUTLINE,
+                null,
                 () -> Minecraft.getInstance().gui.setScreen(new HudEditorScreen(registry, hudRenderer, this))
         ));
 
@@ -195,7 +224,8 @@ public final class ClickGuiScreen extends Screen {
                     "< Back",
                     "< Back",
                     false,
-                    0,
+                    ButtonStyle.PILL,
+                    null,
                     this::closeSettingsView
             ));
             buildSettingsWidgets(wasAliasFocused);
@@ -241,7 +271,8 @@ public final class ClickGuiScreen extends Screen {
                     tabLabel,
                     "Tab: " + cat.label(),
                     active,
-                    0,
+                    ButtonStyle.TAB,
+                    null,
                     () -> {
                         selectedCategory = cat;
                         scrollOffset = 0.0;
@@ -283,7 +314,7 @@ public final class ClickGuiScreen extends Screen {
                         toggleLabel,
                         mod.name() + " " + toggleLabel,
                         mod.isEnabled(),
-                        0,
+                        null,
                         () -> {
                             mod.toggle();
                             registry.config().save();
@@ -303,7 +334,7 @@ public final class ClickGuiScreen extends Screen {
                             "Config",
                             mod.name() + " Config",
                             false,
-                            0,
+                            null,
                             () -> openSettingsView(mod)
                     );
                 }
@@ -317,17 +348,29 @@ public final class ClickGuiScreen extends Screen {
     private void buildSettingsWidgets(boolean wasAliasFocused) {
         ProfileConfig.ModuleState s = editingModule.state();
         String id = editingModule.id();
-        int rowH = 28;
-        int gap = 6;
+        boolean compactRows = ModuleRegistry.HUD_TELEMETRY.equals(id) || ModuleRegistry.KEYSTROKES.equals(id);
+        int rowH = compactRows ? 24 : 28;
+        int gap = compactRows ? 4 : 6;
         int rowCount = switch (id) {
-            case ModuleRegistry.HUD_TELEMETRY, ModuleRegistry.CUSTOM_CROSSHAIR -> 4;
-            case ModuleRegistry.ZOOM, ModuleRegistry.PVP_VISUALS -> 2;
+            case ModuleRegistry.HUD_TELEMETRY -> 5;
+            case ModuleRegistry.KEYSTROKES -> 8;
+            case ModuleRegistry.CUSTOM_CROSSHAIR -> 4;
+            case ModuleRegistry.ZOOM, ModuleRegistry.PVP_VISUALS, ModuleRegistry.SCREEN_CLARITY, ModuleRegistry.TIME_CHANGER -> 2;
             default -> 1;
         };
-        int rowW = (ModuleRegistry.CUSTOM_CROSSHAIR.equals(id) && listW >= 260) ? (listW - 80) : listW;
+        int rowW = listW;
+        if (ModuleRegistry.CUSTOM_CROSSHAIR.equals(id) && listW >= 260) {
+            rowW = listW - 80;
+        } else if (ModuleRegistry.KEYSTROKES.equals(id) && listW >= 270) {
+            rowW = listW - 116;
+        }
         int totalH = rowCount * (rowH + gap) - gap;
         if (ModuleRegistry.CUSTOM_CROSSHAIR.equals(id) && listW < 260) {
             totalH += 80;
+        } else if (ModuleRegistry.HUD_TELEMETRY.equals(id)) {
+            totalH += 78;
+        } else if (ModuleRegistry.KEYSTROKES.equals(id) && listW < 270) {
+            totalH += 144;
         }
         maxScroll = Math.max(0.0, totalH - listH);
         scrollOffset = Math.max(0.0, Math.min(maxScroll, scrollOffset));
@@ -370,6 +413,94 @@ public final class ClickGuiScreen extends Screen {
                             rebuildWidgets();
                         }
                 );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Hide Background", s.hideBackground,
+                        () -> {
+                            s.hideBackground = !s.hideBackground;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+            }
+            case ModuleRegistry.KEYSTROKES -> {
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Use Arrow Symbols", s.keystrokesArrows,
+                        () -> {
+                            s.keystrokesArrows = !s.keystrokesArrows;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Show Spacebar", s.keystrokesShowSpace,
+                        () -> {
+                            s.keystrokesShowSpace = !s.keystrokesShowSpace;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Show Sneak Key", s.keystrokesShowSneak,
+                        () -> {
+                            s.keystrokesShowSneak = !s.keystrokesShowSneak;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Show Mouse Buttons", s.keystrokesShowMouse,
+                        () -> {
+                            s.keystrokesShowMouse = !s.keystrokesShowMouse;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Show CPS", s.keystrokesShowCps,
+                        () -> {
+                            s.keystrokesShowCps = !s.keystrokesShowCps;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addStepperSetting(
+                        listX, ry, rowW, rowH, "Fade Delay", s.keystrokesFadeMs + " ms",
+                        () -> {
+                            s.keystrokesFadeMs = Math.max(0, Math.min(300, s.keystrokesFadeMs - 25));
+                            registry.config().save();
+                            rebuildWidgets();
+                        },
+                        () -> {
+                            s.keystrokesFadeMs = Math.max(0, Math.min(300, s.keystrokesFadeMs + 25));
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                String colorMode = s.keystrokesColorMode == null ? "Theme Accent" : s.keystrokesColorMode;
+                addCycleSetting(
+                        listX, ry, rowW, rowH, "Color Mode", colorMode, keystrokesSwatchSupplier(colorMode),
+                        () -> {
+                            s.keystrokesColorMode = nextIn(KeystrokesOverlay.COLOR_MODES, colorMode);
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, rowW, rowH, "Hide Background", s.hideBackground,
+                        () -> {
+                            s.hideBackground = !s.hideBackground;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
             }
             case ModuleRegistry.TOGGLE_SPRINT -> addToggleSetting(
                     listX, ry, listW, rowH, "Toggle Sneak", s.toggleSneak,
@@ -405,7 +536,7 @@ public final class ClickGuiScreen extends Screen {
             }
             case ModuleRegistry.CUSTOM_CROSSHAIR -> {
                 addCycleSetting(
-                        listX, ry, rowW, rowH, "Shape", s.crosshairShape, 0,
+                        listX, ry, rowW, rowH, "Shape", s.crosshairShape, null,
                         () -> {
                             s.crosshairShape = nextIn(CROSSHAIR_SHAPES, s.crosshairShape);
                             registry.config().save();
@@ -441,8 +572,9 @@ public final class ClickGuiScreen extends Screen {
                         }
                 );
                 ry += rowH + gap;
+                String colName = s.crosshairColor == null ? "White" : s.crosshairColor;
                 addCycleSetting(
-                        listX, ry, rowW, rowH, "Color", s.crosshairColor, CrosshairRenderer.resolveColor(s.crosshairColor),
+                        listX, ry, rowW, rowH, "Color", colName, () -> CrosshairRenderer.resolveColor(colName),
                         () -> {
                             s.crosshairColor = nextIn(CROSSHAIR_COLORS, s.crosshairColor);
                             registry.config().save();
@@ -455,7 +587,7 @@ public final class ClickGuiScreen extends Screen {
                         ? "Press key..."
                         : InputConstants.Type.KEYBOARD.getOrCreate(s.snaplookKey > 0 ? s.snaplookKey : InputConstants.KEY_V).getDisplayName().getString();
                 addCycleSetting(
-                        listX, ry, listW, rowH, "Hold Keybind", keyLabel, 0,
+                        listX, ry, listW, rowH, "Hold Keybind", keyLabel, null,
                         () -> {
                             capturingKeybind = true;
                             rebuildWidgets();
@@ -522,6 +654,48 @@ public final class ClickGuiScreen extends Screen {
                         rebuildWidgets();
                     }
             );
+            case ModuleRegistry.SCREEN_CLARITY -> {
+                addToggleSetting(
+                        listX, ry, listW, rowH, "No Pumpkin Blur", s.noPumpkinBlur,
+                        () -> {
+                            s.noPumpkinBlur = !s.noPumpkinBlur;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                addToggleSetting(
+                        listX, ry, listW, rowH, "No Vignette", s.noVignette,
+                        () -> {
+                            s.noVignette = !s.noVignette;
+                            registry.config().save();
+                            rebuildWidgets();
+                        }
+                );
+            }
+            case ModuleRegistry.TIME_CHANGER -> {
+                String timeLabel = s.timePreset == null ? "Server" : s.timePreset;
+                addCycleSetting(
+                        listX, ry, listW, rowH, "Time Preset", timeLabel, null,
+                        () -> {
+                            s.timePreset = nextIn(TIME_PRESETS, timeLabel);
+                            registry.config().save();
+                            invalidateLevelEnvironment();
+                            rebuildWidgets();
+                        }
+                );
+                ry += rowH + gap;
+                String weatherLabel = s.weatherPreset == null ? "Server" : s.weatherPreset;
+                addCycleSetting(
+                        listX, ry, listW, rowH, "Weather Override", weatherLabel, null,
+                        () -> {
+                            s.weatherPreset = nextIn(WEATHER_PRESETS, weatherLabel);
+                            registry.config().save();
+                            invalidateLevelEnvironment();
+                            rebuildWidgets();
+                        }
+                );
+            }
             default -> {}
         }
     }
@@ -532,16 +706,16 @@ public final class ClickGuiScreen extends Screen {
         int pillX = x + w - pillW - 8;
         int pillY = y + (h - pillH) / 2;
         String value = on ? "ON" : "OFF";
-        addClippedButton(pillX, pillY, pillW, pillH, value, label + " " + value, on, 0, onClick);
+        addClippedButton(pillX, pillY, pillW, pillH, value, label + " " + value, on, null, onClick);
         settingsVisuals.add(new SettingsVisual(x, y, w, h, label, null, 0, 0));
     }
 
-    private void addCycleSetting(int x, int y, int w, int h, String label, String value, int swatchArgb, Runnable onClick) {
-        int pillW = Math.max(72, Math.min(110, font.width(value) + (swatchArgb != 0 ? 28 : 16)));
+    private void addCycleSetting(int x, int y, int w, int h, String label, String value, IntSupplier swatchSupplier, Runnable onClick) {
+        int pillW = Math.max(72, Math.min(116, font.width(value) + (swatchSupplier != null ? 28 : 16)));
         int pillH = 16;
         int pillX = x + w - pillW - 8;
         int pillY = y + (h - pillH) / 2;
-        addClippedButton(pillX, pillY, pillW, pillH, value, label + ": " + value, false, swatchArgb, onClick);
+        addClippedButton(pillX, pillY, pillW, pillH, value, label + ": " + value, false, swatchSupplier, onClick);
         settingsVisuals.add(new SettingsVisual(x, y, w, h, label, null, 0, 0));
     }
 
@@ -553,8 +727,8 @@ public final class ClickGuiScreen extends Screen {
         int valX = plusX - valW - 4;
         int minusX = valX - btnW - 4;
         int btnY = y + (h - btnH) / 2;
-        addClippedButton(minusX, btnY, btnW, btnH, "-", label + " -", false, 0, onMinus);
-        addClippedButton(plusX, btnY, btnW, btnH, "+", label + " +", false, 0, onPlus);
+        addClippedButton(minusX, btnY, btnW, btnH, "-", label + " -", false, null, onMinus);
+        addClippedButton(plusX, btnY, btnW, btnH, "+", label + " +", false, null, onPlus);
         settingsVisuals.add(new SettingsVisual(x, y, w, h, label, value, valX, valW));
     }
 
@@ -566,7 +740,7 @@ public final class ClickGuiScreen extends Screen {
             String text,
             String logLabel,
             boolean active,
-            int swatchArgb,
+            IntSupplier swatchSupplier,
             Runnable onPress
     ) {
         int top = Math.max(y, listY);
@@ -574,7 +748,7 @@ public final class ClickGuiScreen extends Screen {
         if (bottom - top < 8 || w <= 0) {
             return;
         }
-        addDynamicWidget(new MatteButton(x, top, w, bottom - top, text, logLabel, active, swatchArgb, onPress));
+        addDynamicWidget(new MatteButton(x, top, w, bottom - top, text, logLabel, active, ButtonStyle.PILL, swatchSupplier, onPress));
     }
 
     @Override
@@ -593,6 +767,7 @@ public final class ClickGuiScreen extends Screen {
         g.fill(layoutPx + 1, layoutPy + layoutHdrH, layoutPx + layoutPw - 1, layoutPy + layoutHdrH + 1, Theme.BORDER);
         g.text(font, headerTitle(layoutPw), layoutPx + 10, layoutPy + 12, Theme.TEXT_PRIMARY, false);
 
+        int accent = Theme.accent(registry.config());
         if (editingModule == null) {
             boolean searchFocused = searchBox != null && searchBox.isFocused();
             Theme.drawBorderedRect(
@@ -602,7 +777,7 @@ public final class ClickGuiScreen extends Screen {
                     searchBoxW,
                     searchBoxH,
                     Theme.BG,
-                    searchFocused ? Theme.ACCENT : Theme.BORDER
+                    searchFocused ? accent : Theme.BORDER
             );
         } else {
             String title = font.plainSubstrByWidth(editingModule.name() + " Settings", Math.max(40, layoutPw - 76));
@@ -630,10 +805,11 @@ public final class ClickGuiScreen extends Screen {
                     int boxX = row.x() + row.w() - boxW - 8;
                     int boxY = row.y() + (row.h() - boxH) / 2;
                     boolean focused = aliasBox != null && aliasBox.isFocused();
-                    Theme.drawBorderedRect(g, boxX, boxY, boxW, boxH, Theme.BG, focused ? Theme.ACCENT : Theme.BORDER);
+                    Theme.drawBorderedRect(g, boxX, boxY, boxW, boxH, Theme.BG, focused ? accent : Theme.BORDER);
                 }
             }
-            if (ModuleRegistry.CUSTOM_CROSSHAIR.equals(editingModule.id())) {
+            String editId = editingModule.id();
+            if (ModuleRegistry.CUSTOM_CROSSHAIR.equals(editId)) {
                 int previewSize = 72;
                 int previewX = listW >= 260
                         ? listX + listW - previewSize
@@ -642,6 +818,18 @@ public final class ClickGuiScreen extends Screen {
                         ? listY
                         : listY - (int) Math.round(scrollOffset) + 4 * (28 + 6);
                 drawCrosshairPreview(g, previewX, previewY, previewSize, editingModule.state());
+            } else if (ModuleRegistry.HUD_TELEMETRY.equals(editId)) {
+                int previewY = listY - (int) Math.round(scrollOffset) + 142;
+                int previewH = Math.max(66, Math.min(86, listH - 144));
+                drawTelemetryPreviewPane(g, listX, previewY, listW, previewH, editingModule.state());
+            } else if (ModuleRegistry.KEYSTROKES.equals(editId)) {
+                int previewW = listW >= 270 ? 108 : listW;
+                int previewH = listW >= 270 ? Math.min(listH, 168) : 136;
+                int previewX = listW >= 270 ? listX + listW - previewW : listX;
+                int previewY = listW >= 270
+                        ? listY
+                        : listY - (int) Math.round(scrollOffset) + 226;
+                drawKeystrokesPreviewPane(g, previewX, previewY, previewW, previewH, editingModule.state());
             }
         } else {
             for (CardVisual card : cardVisuals) {
@@ -789,16 +977,18 @@ public final class ClickGuiScreen extends Screen {
             case ModuleRegistry.NICK_HIDER -> "nick alias name stream streamer";
             case ModuleRegistry.PVP_VISUALS -> "fire low fire lowfire shake hurt hurtcam hurt cam camera pvp uhc";
             case ModuleRegistry.TOTEM_COUNTER -> "totem totems undying pop crystal uhc pvp";
+            case ModuleRegistry.SCREEN_CLARITY -> "pumpkin blur vignette overlay clarity clean";
+            case ModuleRegistry.TIME_CHANGER -> "time day noon sunset midnight night weather clear rain";
             default -> "";
         };
     }
 
     private String headerTitle(int pw) {
-        return pw < 350 ? "DEOSTONE" : "DEOSTONE 26.3";
+        return pw < 390 ? "DEOSTONE" : "DEOSTONE 26+";
     }
 
     private int hudBtnW(int pw) {
-        return pw < 350 ? 58 : 74;
+        return pw < 350 ? 48 : 62;
     }
 
     private int hudBtnX(int px, int pw) {
@@ -806,16 +996,24 @@ public final class ClickGuiScreen extends Screen {
     }
 
     private int cleanBtnW(int pw) {
-        return pw < 350 ? 64 : 78;
+        return pw < 350 ? 54 : 68;
     }
 
     private int cleanBtnX(int px, int pw) {
-        return hudBtnX(px, pw) - 5 - cleanBtnW(pw);
+        return hudBtnX(px, pw) - 4 - cleanBtnW(pw);
+    }
+
+    private int themeBtnW(int pw) {
+        return pw < 350 ? 60 : 76;
+    }
+
+    private int themeBtnX(int px, int pw) {
+        return cleanBtnX(px, pw) - 4 - themeBtnW(pw);
     }
 
     private boolean singleRowHeader(int px, int pw) {
         int titleRight = px + 10 + font.width(headerTitle(pw)) + 8;
-        return cleanBtnX(px, pw) - titleRight >= 74;
+        return themeBtnX(px, pw) - titleRight >= 70;
     }
 
     private int headerH(int px, int pw) {
@@ -832,7 +1030,7 @@ public final class ClickGuiScreen extends Screen {
 
     private int searchW(int px, int pw) {
         return singleRowHeader(px, pw)
-                ? cleanBtnX(px, pw) - searchX(px, pw) - 6
+                ? themeBtnX(px, pw) - searchX(px, pw) - 6
                 : pw - 20;
     }
 
@@ -859,13 +1057,61 @@ public final class ClickGuiScreen extends Screen {
 
     private static boolean hasSettings(String moduleId) {
         return ModuleRegistry.HUD_TELEMETRY.equals(moduleId)
+                || ModuleRegistry.KEYSTROKES.equals(moduleId)
                 || ModuleRegistry.TOGGLE_SPRINT.equals(moduleId)
                 || ModuleRegistry.ZOOM.equals(moduleId)
                 || ModuleRegistry.CUSTOM_CROSSHAIR.equals(moduleId)
                 || ModuleRegistry.SNAPLOOK.equals(moduleId)
                 || ModuleRegistry.NICK_HIDER.equals(moduleId)
                 || ModuleRegistry.PVP_VISUALS.equals(moduleId)
-                || ModuleRegistry.TOTEM_COUNTER.equals(moduleId);
+                || ModuleRegistry.TOTEM_COUNTER.equals(moduleId)
+                || ModuleRegistry.SCREEN_CLARITY.equals(moduleId)
+                || ModuleRegistry.TIME_CHANGER.equals(moduleId);
+    }
+
+    private void drawTelemetryPreviewPane(
+            GuiGraphicsExtractor g,
+            int px,
+            int py,
+            int pw,
+            int ph,
+            ProfileConfig.ModuleState state
+    ) {
+        Theme.drawBorderedRect(g, px, py, pw, ph, 0xFF0E0E11, Theme.BORDER);
+        g.text(font, "Live Preview", px + 8, py + 6, Theme.TEXT_SECONDARY, false);
+        hudRenderer.renderTelemetryPreview(g, font, px + 8, py + 16, pw - 16, ph - 20, state);
+    }
+
+    private void drawKeystrokesPreviewPane(
+            GuiGraphicsExtractor g,
+            int px,
+            int py,
+            int pw,
+            int ph,
+            ProfileConfig.ModuleState state
+    ) {
+        Theme.drawBorderedRect(g, px, py, pw, ph, 0xFF0E0E11, Theme.BORDER);
+        int kh = KeystrokesOverlay.heightFor(state);
+        int drawX = px + (pw - KeystrokesOverlay.WIDTH) / 2;
+        int drawY = py + Math.max(6, (ph - 16 - kh) / 2);
+        hudRenderer.renderKeystrokesPreview(g, Minecraft.getInstance(), drawX, drawY, state);
+        g.centeredText(font, "Live Preview", px + pw / 2, py + ph - 12, Theme.TEXT_SECONDARY);
+    }
+
+    private IntSupplier keystrokesSwatchSupplier(String mode) {
+        return switch (mode) {
+            case "Static Chroma" -> () -> Theme.chromaColor(System.currentTimeMillis(), 0.0f);
+            case "Wave Chroma" -> () -> Theme.chromaColor(System.currentTimeMillis(), 0.25f);
+            case "White" -> () -> 0xFFFFFFFF;
+            default -> () -> Theme.accent(registry.config());
+        };
+    }
+
+    private static void invalidateLevelEnvironment() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.level != null) {
+            mc.level.environmentAttributes().invalidateTickCache();
+        }
     }
 
     private void drawCrosshairPreview(
@@ -899,11 +1145,12 @@ public final class ClickGuiScreen extends Screen {
         return options[0];
     }
 
-    private static final class MatteButton extends AbstractButton {
+    private final class MatteButton extends AbstractButton {
         private final String label;
         private final String logLabel;
         private final boolean activeState;
-        private final int swatchArgb;
+        private final ButtonStyle style;
+        private final IntSupplier swatchSupplier;
         private final Runnable onPressAction;
 
         MatteButton(
@@ -914,14 +1161,16 @@ public final class ClickGuiScreen extends Screen {
                 String label,
                 String logLabel,
                 boolean activeState,
-                int swatchArgb,
+                ButtonStyle style,
+                IntSupplier swatchSupplier,
                 Runnable onPressAction
         ) {
             super(x, y, width, height, Component.literal(label));
             this.label = label;
             this.logLabel = logLabel;
             this.activeState = activeState;
-            this.swatchArgb = swatchArgb;
+            this.style = style;
+            this.swatchSupplier = swatchSupplier;
             this.onPressAction = onPressAction;
         }
 
@@ -933,17 +1182,33 @@ public final class ClickGuiScreen extends Screen {
 
         @Override
         protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-            int fill = activeState ? BTN_ACTIVE : (isHoveredOrFocused() ? BTN_HOVER : BTN_IDLE);
-            int border = activeState ? BTN_ACTIVE : BTN_BORDER;
+            int accent = Theme.accent(registry.config());
+            int fill;
+            int border;
+            int textCol = Theme.TEXT_PRIMARY;
+            if (style == ButtonStyle.TAB) {
+                fill = activeState ? Theme.withAlpha(accent, 0.22f) : (isHoveredOrFocused() ? BTN_HOVER : BTN_IDLE);
+                border = activeState ? accent : BTN_BORDER;
+            } else if (style == ButtonStyle.OUTLINE) {
+                fill = isHoveredOrFocused() ? BTN_HOVER : BTN_IDLE;
+                border = accent;
+            } else {
+                fill = activeState ? accent : (isHoveredOrFocused() ? BTN_HOVER : BTN_IDLE);
+                border = activeState ? accent : BTN_BORDER;
+                if (activeState) {
+                    textCol = Theme.contrastText(accent);
+                }
+            }
             Theme.drawBorderedRect(g, getX(), getY(), getWidth(), getHeight(), fill, border);
 
             Font font = Minecraft.getInstance().font;
             int textY = getY() + Math.max(1, (getHeight() - 8) / 2);
-            if (swatchArgb != 0) {
-                g.fill(getX() + 5, getY() + 4, getX() + 13, getY() + Math.max(5, getHeight() - 4), swatchArgb);
-                g.centeredText(font, label, getX() + 10 + (getWidth() - 10) / 2, textY, Theme.TEXT_PRIMARY);
+            if (swatchSupplier != null) {
+                int swatchArgb = swatchSupplier.getAsInt();
+                g.fill(getX() + 5, getY() + 4, getX() + 12, getY() + Math.max(5, getHeight() - 4), swatchArgb);
+                g.centeredText(font, label, getX() + 10 + (getWidth() - 10) / 2, textY, textCol);
             } else {
-                g.centeredText(font, label, getX() + getWidth() / 2, textY, Theme.TEXT_PRIMARY);
+                g.centeredText(font, label, getX() + getWidth() / 2, textY, textCol);
             }
         }
 

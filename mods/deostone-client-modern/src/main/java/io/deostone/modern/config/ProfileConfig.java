@@ -21,6 +21,7 @@ public final class ProfileConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public String profileId = "default";
+    public String theme = "Crimson";
     public boolean cleanView = false;
     public Map<String, ModuleState> modules = new LinkedHashMap<>();
 
@@ -49,6 +50,24 @@ public final class ProfileConfig {
         public boolean showPing = true;
         public boolean showCoords = true;
         public boolean showFacing = false;
+        public boolean hideBackground = false;
+
+        // Keystrokes
+        public boolean keystrokesArrows = false;
+        public boolean keystrokesShowSpace = true;
+        public boolean keystrokesShowSneak = false;
+        public boolean keystrokesShowMouse = true;
+        public boolean keystrokesShowCps = true;
+        public int keystrokesFadeMs = 75;
+        public String keystrokesColorMode = "Theme Accent";
+
+        // Screen Clarity
+        public boolean noPumpkinBlur = true;
+        public boolean noVignette = false;
+
+        // Time & Weather
+        public String timePreset = "Server";
+        public String weatherPreset = "Server";
 
         // PvP Visuals
         public boolean lowFire = true;
@@ -91,6 +110,9 @@ public final class ProfileConfig {
             loaded = new ProfileConfig();
         }
         loaded.profileId = (id == null || id.isBlank()) ? "default" : id;
+        if (loaded.theme == null || loaded.theme.isBlank()) {
+            loaded.theme = "Crimson";
+        }
         if (loaded.modules == null) {
             loaded.modules = new LinkedHashMap<>();
         }

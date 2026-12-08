@@ -1,6 +1,7 @@
 package io.deostone.modern.hud;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import io.deostone.modern.config.ProfileConfig;
 import io.deostone.modern.module.DeostoneModule;
 import io.deostone.modern.module.ModuleRegistry;
 import io.deostone.modern.ui.Theme;
@@ -21,7 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Native AbstractWidget-based HUD editor with #C93B3B snapping guides and drag-fade chrome.
+ * Native AbstractWidget-based HUD editor with theme-colored snapping guides and drag-fade chrome.
  */
 public final class HudEditorScreen extends Screen {
     private static final int SNAP_THRESHOLD = 6;
@@ -78,7 +79,7 @@ public final class HudEditorScreen extends Screen {
         int btnH = 20;
         int btnX = (width - btnW) / 2;
         int btnY = Math.max(36, height - 32);
-        addRenderableWidget(new DoneButton(btnX, btnY, btnW, btnH, this::onClose));
+        addRenderableWidget(new DoneButton(btnX, btnY, btnW, btnH, registry.config(), this::onClose));
     }
 
     @Override
@@ -106,12 +107,13 @@ public final class HudEditorScreen extends Screen {
                 Theme.withAlpha(Theme.TEXT_PRIMARY, chromeAlpha)
         );
 
-        // #C93B3B snapping guides
+        // Theme-accent snapping guides
+        int accent = Theme.accent(registry.config());
         if (snapGuideX != null) {
-            g.fill(snapGuideX, 0, snapGuideX + 1, height, Theme.ACCENT);
+            g.fill(snapGuideX, 0, snapGuideX + 1, height, accent);
         }
         if (snapGuideY != null) {
-            g.fill(0, snapGuideY, width, snapGuideY + 1, Theme.ACCENT);
+            g.fill(0, snapGuideY, width, snapGuideY + 1, accent);
         }
 
         if (hudWidgets.isEmpty()) {
@@ -182,7 +184,7 @@ public final class HudEditorScreen extends Screen {
 
             int outline;
             if (isDragged) {
-                outline = Theme.ACCENT;
+                outline = Theme.accent(registry.config());
             } else if (isHoveredOrFocused()) {
                 outline = Theme.withAlpha(Theme.TEXT_PRIMARY, boxAlpha * 0.85f);
             } else {
@@ -258,10 +260,12 @@ public final class HudEditorScreen extends Screen {
     }
 
     private static final class DoneButton extends AbstractButton {
+        private final ProfileConfig config;
         private final Runnable onPressAction;
 
-        DoneButton(int x, int y, int width, int height, Runnable onPressAction) {
+        DoneButton(int x, int y, int width, int height, ProfileConfig config, Runnable onPressAction) {
             super(x, y, width, height, Component.literal("Done"));
+            this.config = config;
             this.onPressAction = onPressAction;
         }
 
@@ -272,10 +276,12 @@ public final class HudEditorScreen extends Screen {
 
         @Override
         protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-            int fill = isHoveredOrFocused() ? Theme.ACCENT : Theme.ACCENT_DIM;
-            Theme.drawBorderedRect(g, getX(), getY(), getWidth(), getHeight(), fill, Theme.ACCENT);
+            int accent = Theme.accent(config);
+            int fill = isHoveredOrFocused() ? accent : Theme.withAlpha(accent, 0.33f);
+            Theme.drawBorderedRect(g, getX(), getY(), getWidth(), getHeight(), fill, accent);
             Font font = Minecraft.getInstance().font;
-            g.centeredText(font, "Done", getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, Theme.TEXT_PRIMARY);
+            int textCol = isHoveredOrFocused() ? Theme.contrastText(accent) : Theme.TEXT_PRIMARY;
+            g.centeredText(font, "Done", getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, textCol);
         }
 
         @Override
