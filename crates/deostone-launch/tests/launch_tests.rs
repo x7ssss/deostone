@@ -520,6 +520,9 @@ fn ornithe_v3_urls_and_performance_mod_stack() {
     assert!(PERFORMANCE_MOD_SLUGS.contains(&"moehreag-legacy-lwjgl3"));
     assert!(PERFORMANCE_MOD_SLUGS.contains(&"argentum"));
 
+    let data_root = PathBuf::from("test-root").join("data");
+    let instance_dir = data_root.join("instances").join("1.8.9");
+    let natives_dir = instance_dir.join("natives").join("123");
     let spec = LaunchSpec {
         profile: LaunchProfileKind::Performance,
         java_bin: PathBuf::from("javaw.exe"),
@@ -527,19 +530,19 @@ fn ornithe_v3_urls_and_performance_mod_stack() {
         main_class: "net.fabricmc.loader.impl.launch.knot.KnotClient".to_string(),
         username: "Steve".to_string(),
         uuid: offline_player_uuid("Steve"),
-        instance_dir: PathBuf::from("C:\\data\\instances\\1.8.9"),
+        instance_dir: instance_dir.clone(),
         instance_id: "1.8.9".to_string(),
-        data_root: PathBuf::from("C:\\data"),
-        library_dir: PathBuf::from("C:\\data\\libraries"),
+        data_root: data_root.clone(),
+        library_dir: data_root.join("libraries"),
         version_name: "1.8.9".to_string(),
         graphics_backend: None,
         vulkan_watchdog_eligible: false,
-        log_file: PathBuf::from("C:\\data\\instances\\1.8.9\\logs\\deostone-latest.log"),
+        log_file: instance_dir.join("logs").join("deostone-latest.log"),
         env_vars: BTreeMap::new(),
         jvm_flags: vec!["-Xms4G".to_string(), "-Xmx4G".to_string()],
         modern_jvm_args: vec![],
         extra_jvm_args: vec!["-Dfabric.fixPackageAccess=true".to_string()],
-        classpath_jars: vec![PathBuf::from("C:\\data\\versions\\1.8.9\\1.8.9.jar")],
+        classpath_jars: vec![data_root.join("versions").join("1.8.9").join("1.8.9.jar")],
         native_jars: vec![],
         game_args: vec!["--username".to_string(), "Steve".to_string()],
         downloaded_count: 0,
@@ -558,12 +561,10 @@ fn ornithe_v3_urls_and_performance_mod_stack() {
         timings: LaunchTimings::default(),
     };
 
-    let args = spec
-        .build_java_args(&PathBuf::from("C:\\data\\instances\\1.8.9\\natives\\123"))
-        .unwrap();
+    let args = spec.build_java_args(&natives_dir).unwrap();
     assert_eq!(
         args[0],
-        "-Djava.library.path=C:\\data\\instances\\1.8.9\\natives\\123"
+        format!("-Djava.library.path={}", natives_dir.display())
     );
     assert!(args.contains(&"-Dfabric.fixPackageAccess=true".to_string()));
     assert!(args.contains(&"net.fabricmc.loader.impl.launch.knot.KnotClient".to_string()));
@@ -1242,11 +1243,17 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
     assert!(mac_jvm.contains(&"-XstartOnFirstThread".to_string()));
     assert!(!mac_jvm.iter().any(|a| a.contains("HeapDumpPath=")));
 
+    let data_root = PathBuf::from("test-root").join("deostone");
+    let instance_dir = data_root.join("instances").join("survival");
+    let assets_root = data_root.join("assets");
+    let library_dir = data_root.join("libraries");
+    let natives_dir = instance_dir.join("natives").join("tmp");
+
     let ctx = GameArgContext {
         username: "Alex",
         version_name: "1.21.11",
-        game_directory: Path::new("C:\\deostone\\instances\\survival"),
-        assets_root: Path::new("C:\\deostone\\assets"),
+        game_directory: &instance_dir,
+        assets_root: &assets_root,
         assets_index_name: "19",
         auth_uuid: "uuid-123",
         auth_access_token: "0",
@@ -1257,7 +1264,7 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
         evaluate_game_args_for_os(&modern_json, &[], &ctx, "windows", "x86_64").unwrap();
     assert!(!game_args.contains(&"--demo".to_string()));
     assert!(game_args.contains(&"Alex".to_string()));
-    assert!(game_args.contains(&"C:\\deostone\\assets".to_string()));
+    assert!(game_args.contains(&assets_root.display().to_string()));
     assert!(game_args.contains(&"19".to_string()));
 
     let spec = LaunchSpec {
@@ -1267,19 +1274,19 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
         main_class: "net.fabricmc.loader.impl.launch.knot.KnotClient".to_string(),
         username: "Alex".to_string(),
         uuid: "uuid-123".to_string(),
-        instance_dir: PathBuf::from("C:\\deostone\\instances\\survival"),
+        instance_dir: instance_dir.clone(),
         instance_id: "survival".to_string(),
-        data_root: PathBuf::from("C:\\deostone"),
-        library_dir: PathBuf::from("C:\\deostone\\libraries"),
+        data_root: data_root.clone(),
+        library_dir: library_dir.clone(),
         version_name: "1.21.11".to_string(),
         graphics_backend: None,
         vulkan_watchdog_eligible: false,
-        log_file: PathBuf::from("C:\\deostone\\instances\\survival\\logs\\deostone-latest.log"),
+        log_file: instance_dir.join("logs").join("deostone-latest.log"),
         env_vars: BTreeMap::new(),
         jvm_flags: vec!["-Xms4G".to_string(), "-Xmx4G".to_string()],
         modern_jvm_args: win_jvm,
         extra_jvm_args: vec!["-DFabricMcEmu=net.minecraft.client.main.Main".to_string()],
-        classpath_jars: vec![PathBuf::from("C:\\deostone\\versions\\1.21.11\\1.21.11.jar")],
+        classpath_jars: vec![data_root.join("versions").join("1.21.11").join("1.21.11.jar")],
         native_jars: vec![],
         game_args,
         downloaded_count: 0,
@@ -1297,9 +1304,7 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
         shared_pools: Default::default(),
         timings: LaunchTimings::default(),
     };
-    let full_args = spec
-        .build_java_args(&PathBuf::from("C:\\deostone\\instances\\survival\\natives\\tmp"))
-        .unwrap();
+    let full_args = spec.build_java_args(&natives_dir).unwrap();
     // Should substitute ${classpath} cleanly once without adding a duplicate -cp
     assert_eq!(full_args.iter().filter(|a| *a == "-cp").count(), 1);
     assert!(
@@ -1310,7 +1315,7 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
     assert!(
         full_args
             .iter()
-            .any(|a| a == "-Djava.library.path=C:\\deostone\\instances\\survival\\natives\\tmp")
+            .any(|a| a == &format!("-Djava.library.path={}", natives_dir.display()))
     );
     assert_eq!(
         substitute_jvm_placeholders(
@@ -1321,11 +1326,11 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
                 launcher_version: "0.1.0",
                 classpath: "cp",
                 classpath_separator: ";",
-                library_directory: Path::new("C:\\deostone\\libraries"),
+                library_directory: &library_dir,
                 version_name: "1.21.11",
             }
         ),
-        "C:\\deostone\\libraries"
+        library_dir.display().to_string()
     );
 }
 
@@ -2451,11 +2456,15 @@ fn msa_vs_offline_launch_args_and_debug_redaction() {
         }),
     };
 
+    let data_root = PathBuf::from("test-root").join("deostone");
+    let instance_dir = data_root.join("instances").join("pvp");
+    let assets_root = data_root.join("assets");
+
     let offline_ctx = GameArgContext {
         username: "OfflineUser",
         version_name: "1.8.9",
-        game_directory: Path::new("C:\\deostone\\instances\\pvp"),
-        assets_root: Path::new("C:\\deostone\\assets"),
+        game_directory: &instance_dir,
+        assets_root: &assets_root,
         assets_index_name: "1.8",
         auth_uuid: "offline-uuid-1",
         auth_access_token: "0",
@@ -2482,8 +2491,8 @@ fn msa_vs_offline_launch_args_and_debug_redaction() {
     let msa_ctx = GameArgContext {
         username: "MsaPlayer",
         version_name: "1.8.9",
-        game_directory: Path::new("C:\\deostone\\instances\\pvp"),
-        assets_root: Path::new("C:\\deostone\\assets"),
+        game_directory: &instance_dir,
+        assets_root: &assets_root,
         assets_index_name: "1.8",
         auth_uuid: "12345678-90ab-cdef-1234-567890abcdef",
         auth_access_token: secret_token,
@@ -2517,14 +2526,14 @@ fn msa_vs_offline_launch_args_and_debug_redaction() {
         main_class: "net.minecraft.client.main.Main".to_string(),
         username: "MsaPlayer".to_string(),
         uuid: "12345678-90ab-cdef-1234-567890abcdef".to_string(),
-        instance_dir: PathBuf::from("C:\\deostone\\instances\\pvp"),
+        instance_dir: instance_dir.clone(),
         instance_id: "pvp".to_string(),
-        data_root: PathBuf::from("C:\\deostone"),
-        library_dir: PathBuf::from("C:\\deostone\\libraries"),
+        data_root: data_root.clone(),
+        library_dir: data_root.join("libraries"),
         version_name: "1.8.9".to_string(),
         graphics_backend: None,
         vulkan_watchdog_eligible: false,
-        log_file: PathBuf::from("C:\\deostone\\instances\\pvp\\logs\\deostone-latest.log"),
+        log_file: instance_dir.join("logs").join("deostone-latest.log"),
         env_vars: BTreeMap::new(),
         jvm_flags: Vec::new(),
         modern_jvm_args: Vec::new(),
