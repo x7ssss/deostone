@@ -3,7 +3,6 @@ package io.deostone.modern.mixin;
 import io.deostone.modern.DeostoneModernClient;
 import io.deostone.modern.hud.CrosshairRenderer;
 import io.deostone.modern.module.ModuleRegistry;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.Hud;
@@ -21,7 +20,7 @@ public abstract class CrosshairMixin {
     private Minecraft minecraft;
 
     @Inject(method = "extractCrosshair", at = @At("HEAD"), cancellable = true)
-    private void deostone$renderCustomCrosshair(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+    private void deostone$renderCustomCrosshair(GuiGraphicsExtractor graphics, CallbackInfo ci) {
         ModuleRegistry registry = DeostoneModernClient.registry();
         if (registry == null || !registry.isEnabled(ModuleRegistry.CUSTOM_CROSSHAIR)) {
             return;

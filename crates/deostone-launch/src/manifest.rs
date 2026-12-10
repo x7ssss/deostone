@@ -5,6 +5,73 @@ use std::path::Path;
 pub const MOJANG_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
+/// Offline fallback quick-pick versions for the New Instance modal when neither
+/// Mojang's live manifest nor a cached copy is available.
+pub const FALLBACK_QUICK_PICK_VERSIONS: [&str; 4] = ["26.4", "26.3", "1.21.11", "1.8.9"];
+
+/// Extracts `(major, minor)` numeric segments from a Minecraft release ID (e.g. `"26.4"` -> `(26, 4)`,
+/// `"1.21.11"` -> `(1, 21)`).
+fn parse_major_minor(version: &str) -> Option<(u32, u32)> {
+    let core = version.trim().split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    Some((major, minor))
+}
+
+/// Computes the 4 smart evergreen quick-pick version pills from Mojang's `version_manifest_v2.json`:
+/// `[<latest.release>, <previous major/minor or "26.3">, "1.21.11", "1.8.9"]` (deduplicated).
+pub fn build_quick_pick_versions(manifest: &VersionManifestV2) -> Vec<String> {
+    let mut picks: Vec<String> = Vec::with_capacity(4);
+    let push_unique = |list: &mut Vec<String>, ver: &str| {
+        let trimmed = ver.trim();
+        if !trimmed.is_empty() && !list.iter().any(|existing| existing == trimmed) {
+            list.push(trimmed.to_string());
+        }
+    };
+
+    let latest = manifest.latest.release.trim();
+    if !latest.is_empty() {
+        push_unique(&mut picks, latest);
+    }
+
+    let latest_mm = parse_major_minor(latest);
+    let prev_release = manifest
+        .versions
+        .iter()
+        .filter(|v| v.kind == "release")
+        .map(|v| v.id.trim())
+        .find(|id| {
+            !id.is_empty()
+                && *id != latest
+                && *id != "1.21.11"
+                && *id != "1.8.9"
+                && match (latest_mm, parse_major_minor(id)) {
+                    (Some(lmm), Some(imm)) => imm != lmm,
+                    _ => true,
+                }
+        });
+
+    if let Some(prev) = prev_release {
+        push_unique(&mut picks, prev);
+    } else {
+        push_unique(&mut picks, "26.3");
+    }
+
+    push_unique(&mut picks, "1.21.11");
+    push_unique(&mut picks, "1.8.9");
+
+    // Backfill from fallback list if any edge-case manifest yielded fewer than 4 unique entries.
+    for fallback in FALLBACK_QUICK_PICK_VERSIONS {
+        if picks.len() >= 4 {
+            break;
+        }
+        push_unique(&mut picks, fallback);
+    }
+    picks.truncate(4);
+    picks
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct VersionManifestV2 {
     pub latest: LatestVersions,

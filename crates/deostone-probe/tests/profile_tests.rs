@@ -558,3 +558,250 @@ fn graphics_backend_routing_and_intel_gen6_11_detection() {
     assert!(!is_intel_gen6_to_11_igpu(&hw_arc));
     assert!(!is_intel_gen6_to_11_igpu(&hw_nv));
 }
+
+#[test]
+fn detects_low_vram_6gb_gpus() {
+    use deostone_probe::{has_low_vram_gpu, is_low_vram_gpu};
+
+    let gtx1660_6gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x21C4,
+        "NVIDIA GeForce GTX 1660 SUPER",
+        6144,
+    );
+    let rtx3050_4gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x25A2,
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        4096,
+    );
+    let rtx4060_8gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x2882,
+        "NVIDIA GeForce RTX 4060",
+        8192,
+    );
+    let uhd620 = classify_gpu_adapter(
+        GpuVendor::PCI_INTEL,
+        0x5917,
+        "Intel(R) UHD Graphics 620",
+        128,
+    );
+    let unknown_vram_dgpu = GpuInfo {
+        name: "NVIDIA GeForce RTX 4070".to_string(),
+        vendor: GpuVendor::Nvidia,
+        vendor_id: GpuVendor::PCI_NVIDIA,
+        device_id: 0x2786,
+        dedicated_vram_mb: 0,
+        is_igpu_uma: false,
+        is_intel_arc: false,
+        is_apple_silicon: false,
+    };
+
+    assert!(is_low_vram_gpu(&gtx1660_6gb));
+    assert!(is_low_vram_gpu(&rtx3050_4gb));
+    assert!(!is_low_vram_gpu(&rtx4060_8gb));
+    assert!(is_low_vram_gpu(&uhd620));
+    assert!(!is_low_vram_gpu(&unknown_vram_dgpu));
+
+    let hw_6gb = make_hw(TargetOs::Windows, DisplaySession::Windows, 6, 16384, gtx1660_6gb);
+    let hw_8gb = make_hw(TargetOs::Windows, DisplaySession::Windows, 8, 16384, rtx4060_8gb);
+    assert!(has_low_vram_gpu(&hw_6gb));
+    assert!(!has_low_vram_gpu(&hw_8gb));
+}
+
+#[test]
+fn classifies_multi_tier_vram_guard_buckets() {
+    use deostone_probe::{VramTier, classify_gpu_vram_tier, detect_vram_tier};
+
+    let gt1030_2gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x1D01,
+        "NVIDIA GeForce GT 1030",
+        2048,
+    );
+    let rtx3050_4gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x25A2,
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        4096,
+    );
+    let gtx1660_6gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x21C4,
+        "NVIDIA GeForce GTX 1660 SUPER",
+        6144,
+    );
+    let rtx4060_8gb = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x2882,
+        "NVIDIA GeForce RTX 4060",
+        8192,
+    );
+    let apple_m3 = GpuInfo {
+        name: "Apple M3".to_string(),
+        vendor: GpuVendor::Apple,
+        vendor_id: 0,
+        device_id: 0,
+        dedicated_vram_mb: 0,
+        is_igpu_uma: true,
+        is_intel_arc: false,
+        is_apple_silicon: true,
+    };
+
+    assert_eq!(classify_gpu_vram_tier(&gt1030_2gb), VramTier::UltraLow2Gb);
+    assert_eq!(classify_gpu_vram_tier(&rtx3050_4gb), VramTier::Low4Gb);
+    assert_eq!(classify_gpu_vram_tier(&gtx1660_6gb), VramTier::Mid6Gb);
+    assert_eq!(classify_gpu_vram_tier(&rtx4060_8gb), VramTier::High8GbPlus);
+    assert_eq!(classify_gpu_vram_tier(&apple_m3), VramTier::High8GbPlus);
+
+    let c2 = VramTier::UltraLow2Gb.clamp().unwrap();
+    assert_eq!((c2.max_render_distance, c2.max_simulation_distance, c2.max_mipmap_levels), (8, 6, 1));
+    let c4 = VramTier::Low4Gb.clamp().unwrap();
+    assert_eq!((c4.max_render_distance, c4.max_simulation_distance, c4.max_mipmap_levels), (10, 6, 2));
+    let c6 = VramTier::Mid6Gb.clamp().unwrap();
+    assert_eq!((c6.max_render_distance, c6.max_simulation_distance, c6.max_mipmap_levels), (12, 8, 2));
+    assert!(VramTier::High8GbPlus.clamp().is_none());
+
+    let hw_4gb = make_hw(TargetOs::Windows, DisplaySession::Windows, 6, 16384, rtx3050_4gb);
+    assert_eq!(detect_vram_tier(&hw_4gb), VramTier::Low4Gb);
+}
+
+#[test]
+fn java25_three_tier_gc_matrix_low_mid_high_and_heavy_modded() {
+    use deostone_probe::{
+        HardwareTier, classify_hardware_tier, generate_modern_java25_jvm_profile,
+    };
+
+    let igpu = classify_gpu_adapter(
+        GpuVendor::PCI_INTEL,
+        0x46A6,
+        "Intel(R) Iris(R) Xe Graphics",
+        128,
+    );
+    let dgpu = classify_gpu_adapter(
+        GpuVendor::PCI_NVIDIA,
+        0x2786,
+        "NVIDIA GeForce RTX 4070",
+        12288,
+    );
+
+    // Tier 1: Low-End (RAM <= 10240 MB OR L <= 4)
+    assert_eq!(classify_hardware_tier(8192, 8), HardwareTier::LowEnd);
+    assert_eq!(classify_hardware_tier(10240, 12), HardwareTier::LowEnd);
+    assert_eq!(classify_hardware_tier(16384, 4), HardwareTier::LowEnd);
+
+    let hw_low_igpu = make_hw(TargetOs::Windows, DisplaySession::Windows, 4, 8192, igpu.clone());
+    let low_igpu = generate_modern_java25_jvm_profile(&hw_low_igpu, 25, "26.3", false, true);
+    assert_eq!(low_igpu.gc, GcKind::G1GC);
+    assert_eq!((low_igpu.xms_mb, low_igpu.xmx_mb), (2048, 3072));
+    assert!(!low_igpu.always_pre_touch);
+    assert!(low_igpu.flags.contains(&"-Xms2G".to_string()));
+    assert!(low_igpu.flags.contains(&"-Xmx3G".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:+UseG1GC".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:+UnlockExperimentalVMOptions".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:G1NewSizePercent=20".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:G1ReservePercent=20".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:MaxGCPauseMillis=50".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:G1HeapRegionSize=8M".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:CICompilerCount=2".to_string()));
+    assert!(!low_igpu.flags.contains(&"-XX:+AlwaysPreTouch".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:StackShadowPages=32".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:+DisableExplicitGC".to_string()));
+    assert!(low_igpu.flags.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+
+    let hw_low_dgpu = make_hw(TargetOs::Windows, DisplaySession::Windows, 2, 16384, dgpu.clone());
+    let low_dgpu = generate_modern_java25_jvm_profile(&hw_low_dgpu, 25, "26.3", false, true);
+    assert_eq!(low_dgpu.gc, GcKind::G1GC);
+    assert_eq!((low_dgpu.xms_mb, low_dgpu.xmx_mb), (3072, 4096));
+    assert!(low_dgpu.flags.contains(&"-Xms3G".to_string()));
+    assert!(low_dgpu.flags.contains(&"-Xmx4G".to_string()));
+    assert!(!low_dgpu.flags.contains(&"-XX:+AlwaysPreTouch".to_string()));
+
+    // Tier 2: Mid-Range (10240 < RAM <= 16384 AND L >= 6)
+    assert_eq!(classify_hardware_tier(16384, 6), HardwareTier::MidRange);
+    let mut hw_mid = make_hw(TargetOs::Windows, DisplaySession::Windows, 6, 16384, dgpu.clone());
+    hw_mid.logical_threads = 12;
+    let mid = generate_modern_java25_jvm_profile(&hw_mid, 25, "26.3", false, true);
+    assert_eq!(mid.gc, GcKind::GenZGC);
+    assert_eq!((mid.xms_mb, mid.xmx_mb), (4096, 4096));
+    assert!(mid.always_pre_touch);
+    assert!(mid.flags.contains(&"-XX:+UseZGC".to_string()));
+    assert!(mid.flags.contains(&"-XX:+AlwaysPreTouch".to_string()));
+    assert!(mid.flags.contains(&"-XX:CICompilerCount=4".to_string()));
+    assert!(!mid.flags.contains(&"-XX:+ZGenerational".to_string()));
+    assert!(mid.flags.contains(&"-XX:StackShadowPages=32".to_string()));
+
+    let mid_heavy = generate_modern_java25_jvm_profile(&hw_mid, 25, "26.3", true, false);
+    assert_eq!((mid_heavy.xms_mb, mid_heavy.xmx_mb), (5120, 6144));
+    assert!(!mid_heavy.flags.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+
+    // Tier 3: High-End (RAM > 16384 AND L >= 8)
+    assert_eq!(classify_hardware_tier(32768, 16), HardwareTier::HighEnd);
+    let hw_high = make_hw(TargetOs::Windows, DisplaySession::Windows, 8, 32768, dgpu);
+    let high = generate_modern_java25_jvm_profile(&hw_high, 25, "26.3", false, true);
+    assert_eq!(high.gc, GcKind::GenZGC);
+    assert_eq!((high.xms_mb, high.xmx_mb), (6144, 6144));
+    assert!(high.flags.contains(&"-XX:+UseZGC".to_string()));
+    assert!(high.flags.contains(&"-XX:+AlwaysPreTouch".to_string()));
+    assert!(high.flags.contains(&"-XX:CICompilerCount=6".to_string()));
+    assert!(!high.flags.contains(&"-XX:+ZGenerational".to_string()));
+
+    let high_heavy = generate_modern_java25_jvm_profile(&hw_high, 25, "26.3", true, true);
+    assert_eq!((high_heavy.xms_mb, high_heavy.xmx_mb), (6144, 8192));
+}
+
+#[test]
+fn jvm_flag_safety_guards_strip_incompatible_and_enforce_version_rules() {
+    use deostone_probe::sanitize_jvm_flags;
+
+    let dirty_zgc = vec![
+        "-XX:+UseZGC".to_string(),
+        "-XX:+ZGenerational".to_string(),
+        "-XX:MaxTenuringThreshold=1".to_string(),
+        "-XX:AOTMode=create".to_string(),
+        "-XX:AOTCacheOutput=minecraft.aot".to_string(),
+    ];
+
+    // JDK 25 + MC 26.3 + compact headers ON
+    let sanitized_25 = sanitize_jvm_flags(dirty_zgc.clone(), 25, "26.3", true);
+    assert!(!sanitized_25.contains(&"-XX:+ZGenerational".to_string()));
+    assert!(!sanitized_25.contains(&"-XX:MaxTenuringThreshold=1".to_string()));
+    assert!(!sanitized_25.contains(&"-XX:AOTMode=create".to_string()));
+    assert!(!sanitized_25.iter().any(|f| f.starts_with("-XX:AOTCacheOutput=")));
+    assert!(sanitized_25.contains(&"-XX:+DisableExplicitGC".to_string()));
+    assert!(sanitized_25.contains(&"-XX:StackShadowPages=32".to_string()));
+    assert!(sanitized_25.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+
+    // JDK 25 + compact headers opted OUT
+    let sanitized_25_off = sanitize_jvm_flags(
+        vec!["-XX:+UseCompactObjectHeaders".to_string(), "-XX:+UseG1GC".to_string()],
+        25,
+        "26.3",
+        false,
+    );
+    assert!(!sanitized_25_off.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+    assert!(sanitized_25_off.contains(&"-XX:StackShadowPages=32".to_string()));
+    assert!(sanitized_25_off.contains(&"-XX:+DisableExplicitGC".to_string()));
+
+    // JDK 21 + ZGC: keeps -XX:+ZGenerational, strips ZGC-incompatible flags, NEVER emits StackShadowPages or CompactObjectHeaders
+    let sanitized_21 = sanitize_jvm_flags(dirty_zgc, 21, "26.3", true);
+    assert!(sanitized_21.contains(&"-XX:+ZGenerational".to_string()));
+    assert!(!sanitized_21.contains(&"-XX:MaxTenuringThreshold=1".to_string()));
+    assert!(!sanitized_21.contains(&"-XX:AOTMode=create".to_string()));
+    assert!(!sanitized_21.iter().any(|f| f.starts_with("-XX:AOTCacheOutput=")));
+    assert!(!sanitized_21.iter().any(|f| f.starts_with("-XX:StackShadowPages=")));
+    assert!(!sanitized_21.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+    assert!(sanitized_21.contains(&"-XX:+DisableExplicitGC".to_string()));
+
+    // JDK 8 and JDK 17: never emit StackShadowPages even if passed in
+    let sanitized_17 = sanitize_jvm_flags(
+        vec!["-XX:StackShadowPages=32".to_string(), "-XX:+UseG1GC".to_string()],
+        17,
+        "26.3",
+        true,
+    );
+    assert!(!sanitized_17.iter().any(|f| f.starts_with("-XX:StackShadowPages=")));
+    assert!(!sanitized_17.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+    assert!(sanitized_17.contains(&"-XX:+DisableExplicitGC".to_string()));
+}

@@ -2,6 +2,25 @@
 
 All notable changes to Deostone are documented in this file.
 
+## [1.1.0] - 2026-12-10
+
+### Added
+- **26.4 Fabric + Vulkan Support & 15s Crash Watchdog**: Full support for Minecraft `26.4` on Fabric with `deostone-client-modern` auto-bundling (and automatic `fabric-api` guard), bi-directional `graphicsApiPreference` sync, opt-out multi-tier VRAM guard, and a 15-second Vulkan crash watchdog with one-click **Switch to OpenGL & Retry**.
+- **Dual-Ecosystem Modrinth + CurseForge Browser**: Unified Modrinth v2 + CurseForge v1 mod browser and batch updater, blocked-download `Downloads/` auto-importer for CurseForge mods that disallow third-party distribution, and drag/browse local `.jar` import.
+- **Cross-Instance 3-Way Settings & `servers.dat` Sync**: Advisory-locked 3-way `options.txt` sync engine (`settings_sync.rs`) with cross-version adaptation (`fov`, `lang`, `menuBackgroundBlurriness`, LWJGL2/modern/SDL3 keybinds) and mass-reset protection, plus uncompressed big-endian NBT `servers.dat` sync (`servers_nbt.rs`).
+- **Offline 4-Tier Crash Log & `hs_err_pid` Analyzer**: Bounded timestamp-correlated crash analyzer (`crash_analyzer.rs`) detecting abnormal exits and JVM native crashes (`hs_err_pid*.log`) with actionable root-cause summaries, one-click fixes, and opt-in redacted `mclo.gs` upload.
+- **Zero-Duplication Shared Asset Pools**: Content-addressed pools (`pools.rs`) for `.zip` resource packs, shader packs (with per-instance `.zip.txt` config isolation), and screenshots using NTFS hardlinks/junctions on Windows and symlink-verified `bwrap` mounts on Linux, with safe junction-aware instance deletion.
+- **Quick Play, `zstd` World Backups & `level.dat` World Inspector**:
+  - Cross-version Quick Play enumerator and CLI `--join` / `--world` flags (`quick_play.rs`).
+  - Pre-launch and on-demand single-world `.tar.zst` world backups with dirty-checking and retention pruning (`world_backups.rs`).
+  - Safe cross-instance world copy importer with version upgrade/downgrade guards and a native Rust GZip `level.dat` NBT World Inspector (`worlds.rs`) showing version badges, game mode, disk size, and one-click **Copy Seed** + **Backup World**.
+- **Dependency-Aware Mod Bisect, Per-Mod Pinning & Library Grouping**: Binary-search crash bisector (`bisect.rs`) respecting transitive `fabric.mod.json` `depends` closures, per-mod update pinning (`mods_lock.rs`, `.deostone/mods_lock.toml`), and collapsible library-mod grouping.
+- **Per-Instance Skin & Cape Switcher**: Local skin/cape library (`skins.rs`) with 2D RGBA pixel-art preview compositor, delta-only Mojang profile sync, and concurrent-session collision guards.
+- **SMP Pack Delta-Sync & One-Click SMP Server Export**:
+  - Single-link `deostone-pack.json` SHA-512 delta-sync (`remote_pack.rs`) separating `"pack"` mods from `"personal"` and `"managed"` mods with offline fallback.
+  - Client/Server mod classifier (`ModSide` via `fabric.mod.json` `environment` + Modrinth fallback) with `Client`/`Server`/`Both` row badges and one-click **Export SMP Server...** (`export_smp_server`) stripping `ClientOnly` JARs and generating Java-version-tuned `start.bat` / `start.sh` scripts + `README-SERVER.txt`.
+- **Release & Privacy Transparency**: Added `PRIVACY.md`, GitHub Actions `ci.yml`, and reproducible `release.yml` publishing `SHA256SUMS.txt` without executable packers.
+
 ## [1.0.0] - 2026-12-06
 
 ### Added

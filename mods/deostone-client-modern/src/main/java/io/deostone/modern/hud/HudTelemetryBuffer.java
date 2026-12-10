@@ -7,8 +7,12 @@ package io.deostone.modern.hud;
 public final class HudTelemetryBuffer {
     private static final long FPS_UPDATE_INTERVAL_MS = 250L; // 4 Hz
 
+    public static final int DIM_OTHER = 0;
+    public static final int DIM_OVERWORLD = 1;
+    public static final int DIM_NETHER = 2;
+
     private final StringBuilder topLine = new StringBuilder(48);
-    private final StringBuilder posLine = new StringBuilder(48);
+    private final StringBuilder posLine = new StringBuilder(72);
 
     private String cachedTop = "";
     private String cachedPos = "";
@@ -23,7 +27,10 @@ public final class HudTelemetryBuffer {
     private int cachedY = Integer.MIN_VALUE;
     private int cachedZ = Integer.MIN_VALUE;
     private int cachedFacingIdx = -1;
+    private int cachedDimKind = -1;
     private boolean cachedShowCoords = true;
+    private boolean cachedShowNether = false;
+    private boolean cachedHideXyz = false;
     private boolean cachedShowFacing = false;
 
     private static final String[] FACING_LABELS = {"S", "SW", "W", "NW", "N", "NE", "E", "SE"};
@@ -70,25 +77,61 @@ public final class HudTelemetryBuffer {
         return cachedTop;
     }
 
-    public String updatePosLine(int blockX, int blockY, int blockZ, float yRot, boolean showCoords, boolean showFacing) {
-        if (!showCoords && !showFacing) {
-            cachedShowCoords = false;
+    public String updatePosLine(
+            int blockX,
+            int blockY,
+            int blockZ,
+            float yRot,
+            int dimKind,
+            boolean showCoords,
+            boolean showNetherCoords,
+            boolean hideXyz,
+            boolean showFacing
+    ) {
+        boolean effectiveCoords = showCoords && !hideXyz;
+        if (!effectiveCoords && !showFacing) {
+            cachedShowCoords = showCoords;
+            cachedShowNether = showNetherCoords;
+            cachedHideXyz = hideXyz;
             cachedShowFacing = false;
             cachedPos = "";
             return "";
         }
         int facingIdx = facingIndex(yRot);
-        boolean flagsDirty = showCoords != cachedShowCoords || showFacing != cachedShowFacing;
-        if (blockX != cachedX || blockY != cachedY || blockZ != cachedZ || facingIdx != cachedFacingIdx || flagsDirty || cachedPos.isEmpty()) {
+        boolean flagsDirty = showCoords != cachedShowCoords
+                || showNetherCoords != cachedShowNether
+                || hideXyz != cachedHideXyz
+                || showFacing != cachedShowFacing
+                || dimKind != cachedDimKind;
+        boolean coordsDirty = effectiveCoords && (blockX != cachedX || blockY != cachedY || blockZ != cachedZ);
+        if (coordsDirty || facingIdx != cachedFacingIdx || flagsDirty || cachedPos.isEmpty()) {
             cachedX = blockX;
             cachedY = blockY;
             cachedZ = blockZ;
             cachedFacingIdx = facingIdx;
+            cachedDimKind = dimKind;
             cachedShowCoords = showCoords;
+            cachedShowNether = showNetherCoords;
+            cachedHideXyz = hideXyz;
             cachedShowFacing = showFacing;
             posLine.setLength(0);
-            if (showCoords) {
+            if (effectiveCoords) {
                 posLine.append(blockX).append(", ").append(blockY).append(", ").append(blockZ);
+                if (showNetherCoords) {
+                    if (dimKind == DIM_OVERWORLD) {
+                        posLine.append(" (N: ")
+                                .append(Math.floorDiv(blockX, 8))
+                                .append(", ")
+                                .append(Math.floorDiv(blockZ, 8))
+                                .append(')');
+                    } else if (dimKind == DIM_NETHER) {
+                        posLine.append(" (OW: ")
+                                .append(blockX * 8)
+                                .append(", ")
+                                .append(blockZ * 8)
+                                .append(')');
+                    }
+                }
             }
             if (showFacing) {
                 if (posLine.length() > 0) {

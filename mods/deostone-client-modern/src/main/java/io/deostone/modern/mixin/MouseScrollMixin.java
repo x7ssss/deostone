@@ -1,8 +1,10 @@
 package io.deostone.modern.mixin;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import io.deostone.modern.DeostoneModernClient;
 import io.deostone.modern.hud.KeystrokesOverlay;
 import io.deostone.modern.module.ModuleRegistry;
+import io.deostone.modern.qol.TooltipScrollState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.input.MouseButtonInfo;
@@ -22,9 +24,20 @@ public abstract class MouseScrollMixin {
     @Inject(method = "onScroll", at = @At("HEAD"), cancellable = true)
     private void deostone$adjustZoomOnScroll(long window, double xOffset, double yOffset, CallbackInfo ci) {
         ModuleRegistry registry = DeostoneModernClient.registry();
-        if (registry != null && minecraft.gui.screen() == null && registry.isZoomHeld() && yOffset != 0.0) {
+        if (registry == null) {
+            return;
+        }
+        if (minecraft.gui.screen() == null && registry.isZoomHeld() && yOffset != 0.0) {
             registry.adjustZoomScroll(yOffset);
             ci.cancel();
+            return;
+        }
+        if (minecraft.gui.screen() != null && registry.isEnabled(ModuleRegistry.SCROLLABLE_TOOLTIPS)) {
+            boolean shiftDown = InputConstants.isKeyDown(InputConstants.KEY_LSHIFT)
+                    || InputConstants.isKeyDown(InputConstants.KEY_RSHIFT);
+            if (TooltipScrollState.handleScroll(xOffset, yOffset, shiftDown)) {
+                ci.cancel();
+            }
         }
     }
 

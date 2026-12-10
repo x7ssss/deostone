@@ -7,6 +7,7 @@ import io.deostone.modern.hud.KeystrokesOverlay;
 import io.deostone.modern.mixin.KeyMappingAccessor;
 import io.deostone.modern.module.DeostoneModule;
 import io.deostone.modern.module.ModuleRegistry;
+import io.deostone.modern.qol.UnfocusedAudioController;
 import io.deostone.modern.ui.ClickGuiScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -36,7 +37,7 @@ public final class DeostoneModernClient implements ClientModInitializer {
 
         HudElementRegistry.addLast(
                 Identifier.fromNamespaceAndPath("deostone", "hud"),
-                (graphics, tickCounter) -> hudRenderer.renderInGame(graphics)
+                graphics -> hudRenderer.renderInGame(graphics)
         );
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
@@ -60,6 +61,8 @@ public final class DeostoneModernClient implements ClientModInitializer {
         if (mc.getWindow() == null) {
             return;
         }
+        hudRenderer.onClientTick(mc);
+        UnfocusedAudioController.sync(mc, registry, mc.getWindow().isFocused() && !mc.getWindow().isIconified());
 
         // Right-Shift opens ClickGUI when no screen is open
         boolean rightShiftDown = InputConstants.isKeyDown(InputConstants.KEY_RSHIFT);

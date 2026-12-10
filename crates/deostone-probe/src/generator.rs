@@ -17,6 +17,69 @@ const ZGC_MIN_CORES: usize = 6;
 // Real 16 GB systems typically expose ~15.5-15.9 GiB usable RAM after firmware/kernel reservation.
 const ZGC_MIN_RAM_MB: u64 = 15 * 1024;
 
+/// Dedicated VRAM ceiling for Tier 1 (1-2 GB = 2048 MB).
+pub const VRAM_TIER_2GB_MAX_MB: u64 = 2048;
+/// Dedicated VRAM ceiling for Tier 2 (3-4 GB = 4096 MB).
+pub const VRAM_TIER_4GB_MAX_MB: u64 = 4096;
+/// Dedicated VRAM ceiling (6 GB = 6144 MB) at or below which the tiered VRAM guard applies.
+pub const LOW_VRAM_GUARD_THRESHOLD_MB: u64 = 6144;
+/// Safe `renderDistance` upper bound enforced by the 6 GB VRAM guard tier.
+pub const VRAM_GUARD_MAX_RENDER_DISTANCE: u32 = 12;
+/// Safe `simulationDistance` upper bound enforced by the 6 GB VRAM guard tier.
+pub const VRAM_GUARD_MAX_SIMULATION_DISTANCE: u32 = 8;
+/// Safe `mipmapLevels` upper bound enforced by the 6 GB VRAM guard tier.
+pub const VRAM_GUARD_MAX_MIPMAP_LEVELS: u32 = 2;
+
+/// Multi-tier GPU VRAM classification used by the opt-out VRAM guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VramTier {
+    /// `<= 2048 MB` (1-2 GB): clamp render <= 8, simulation <= 6, mipmap <= 1.
+    UltraLow2Gb,
+    /// `2049..=4096 MB` (3-4 GB): clamp render <= 10, simulation <= 6, mipmap <= 2.
+    Low4Gb,
+    /// `4097..=6144 MB` (6 GB): clamp render <= 12, simulation <= 8, mipmap <= 2 (Vulkan + shaders >=26.3).
+    Mid6Gb,
+    /// `> 6144 MB` (8 GB+), Apple Silicon, or unknown discrete VRAM (0 MB): no clamp / no warning.
+    High8GbPlus,
+}
+
+/// Option upper bounds enforced by a specific [`VramTier`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VramGuardClamp {
+    pub tier: VramTier,
+    pub max_render_distance: u32,
+    pub max_simulation_distance: u32,
+    pub max_mipmap_levels: u32,
+}
+
+impl VramTier {
+    /// Returns the option clamp thresholds for this tier, or `None` for `8 GB+`.
+    pub const fn clamp(self) -> Option<VramGuardClamp> {
+        match self {
+            Self::UltraLow2Gb => Some(VramGuardClamp {
+                tier: Self::UltraLow2Gb,
+                max_render_distance: 8,
+                max_simulation_distance: 6,
+                max_mipmap_levels: 1,
+            }),
+            Self::Low4Gb => Some(VramGuardClamp {
+                tier: Self::Low4Gb,
+                max_render_distance: 10,
+                max_simulation_distance: 6,
+                max_mipmap_levels: 2,
+            }),
+            Self::Mid6Gb => Some(VramGuardClamp {
+                tier: Self::Mid6Gb,
+                max_render_distance: VRAM_GUARD_MAX_RENDER_DISTANCE,
+                max_simulation_distance: VRAM_GUARD_MAX_SIMULATION_DISTANCE,
+                max_mipmap_levels: VRAM_GUARD_MAX_MIPMAP_LEVELS,
+            }),
+            Self::High8GbPlus => None,
+        }
+    }
+}
+
 const RESCUE_RAM_CEILING_MB: u64 = 4608;
 const INTEL_GEN4_GM45_G45: &[u32] = &[
     0x2A42, 0x2E02, 0x2E12, 0x2E22, 0x2E32, 0x2E42, 0x2E92,
@@ -526,5 +589,233 @@ pub fn select_graphics_backend_with_probe(
         Some(GraphicsBackend::Opengl)
     } else {
         Some(selected)
+    }
+}
+
+/// Classifies a single GPU into its multi-tier VRAM guard bucket.
+/// Apple Silicon unified memory and discrete GPUs reporting `0` MB (unreadable sysfs)
+/// return [`VramTier::High8GbPlus`].
+pub fn classify_gpu_vram_tier(gpu: &GpuInfo) -> VramTier {
+    if gpu.is_apple_silicon {
+        return VramTier::High8GbPlus;
+    }
+    if !gpu.is_igpu_uma && gpu.dedicated_vram_mb == 0 {
+        return VramTier::High8GbPlus;
+    }
+    if gpu.dedicated_vram_mb <= VRAM_TIER_2GB_MAX_MB {
+        VramTier::UltraLow2Gb
+    } else if gpu.dedicated_vram_mb <= VRAM_TIER_4GB_MAX_MB {
+        VramTier::Low4Gb
+    } else if gpu.dedicated_vram_mb <= LOW_VRAM_GUARD_THRESHOLD_MB {
+        VramTier::Mid6Gb
+    } else {
+        VramTier::High8GbPlus
+    }
+}
+
+/// Classifies the probed primary GPU into its [`VramTier`].
+pub fn detect_vram_tier(hw: &HardwareProfile) -> VramTier {
+    hw.primary_gpu
+        .as_ref()
+        .map(classify_gpu_vram_tier)
+        .unwrap_or(VramTier::High8GbPlus)
+}
+
+/// Returns `true` when `gpu` has `<= 6144 MB` dedicated VRAM (or is a non-Apple integrated UMA GPU
+/// within the 6 GB budget). Discrete GPUs reporting `0` MB (unreadable sysfs) return `false`.
+pub fn is_low_vram_gpu(gpu: &GpuInfo) -> bool {
+    classify_gpu_vram_tier(gpu) != VramTier::High8GbPlus
+}
+
+/// Returns `true` when the probed primary GPU falls at or below the 6 GB (`6144 MB`) VRAM threshold.
+pub fn has_low_vram_gpu(hw: &HardwareProfile) -> bool {
+    detect_vram_tier(hw) != VramTier::High8GbPlus
+}
+
+/// Deterministic 3-tier hardware classification for Minecraft `>=26.1` (Java 25) auto-tuning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareTier {
+    /// `total_ram_mb <= 10240` OR `logical_cores <= 4` (or `logical_cores < 6` fallback).
+    LowEnd,
+    /// `10240 < total_ram_mb <= 16384` AND `logical_cores >= 6` (or `> 16384 MB` with 6-7 threads).
+    MidRange,
+    /// `total_ram_mb > 16384` AND `logical_cores >= 8`.
+    HighEnd,
+}
+
+/// Classifies hardware into [`HardwareTier`] from `total_ram_mb` and `logical_cores` (`L`).
+pub fn classify_hardware_tier(total_ram_mb: u64, logical_cores: usize) -> HardwareTier {
+    if total_ram_mb <= 10240 || logical_cores <= 4 {
+        HardwareTier::LowEnd
+    } else if total_ram_mb > 16384 && logical_cores >= 8 {
+        HardwareTier::HighEnd
+    } else if logical_cores >= 6 {
+        HardwareTier::MidRange
+    } else {
+        HardwareTier::LowEnd
+    }
+}
+
+/// Returns `true` when `mc_version` is Minecraft `26.1` or newer.
+pub fn is_mc_26_1_or_newer(mc_version: &str) -> bool {
+    parse_mc_26_minor(mc_version).is_some_and(|m| m >= 1)
+}
+
+/// Applies mandatory JVM crash & version safety guards to `flags`:
+/// - Injects `-XX:StackShadowPages=32` for Minecraft `>=26.3` (never on Java 8/17/21).
+/// - Always injects `-XX:+DisableExplicitGC`.
+/// - Strips `-XX:+ZGenerational` on JDK `>=23` (keeps it only when using ZGC on Java 21).
+/// - Strips `-XX:MaxTenuringThreshold=1`, `-XX:AOTMode=create`, and `-XX:AOTCacheOutput=...`
+///   whenever ZGC (`-XX:+UseZGC`) is active.
+/// - Injects `-XX:+UseCompactObjectHeaders` on JDK `>=25` when `compact_object_headers` is `true`,
+///   and strips it on JDK `<25` (including JDK 21) or when `compact_object_headers` is `false`.
+pub fn sanitize_jvm_flags(
+    flags: Vec<String>,
+    jdk_major: u32,
+    mc_version: &str,
+    compact_object_headers: bool,
+) -> Vec<String> {
+    let zgc_active = flags.iter().any(|f| f == "-XX:+UseZGC");
+    let is_mc_26_3_plus = parse_mc_26_minor(mc_version).is_some_and(|m| m >= 3);
+    let allow_stack_shadow = jdk_major >= 22;
+
+    let mut out = Vec::with_capacity(flags.len() + 3);
+    for flag in flags {
+        // Never allow -XX:+ZGenerational on JDK >= 23, or outside JDK 21 ZGC.
+        if flag == "-XX:+ZGenerational" && (jdk_major >= 23 || jdk_major != 21 || !zgc_active) {
+            continue;
+        }
+        // Never allow -XX:+UseCompactObjectHeaders on JDK < 25 or when opted out.
+        if flag == "-XX:+UseCompactObjectHeaders" && (jdk_major < 25 || !compact_object_headers) {
+            continue;
+        }
+        // Never allow -XX:StackShadowPages on Java 8/17/21.
+        if flag.starts_with("-XX:StackShadowPages=") && !allow_stack_shadow {
+            continue;
+        }
+        // Strip incompatible flags whenever ZGC is active.
+        if zgc_active
+            && (flag == "-XX:MaxTenuringThreshold=1"
+                || flag == "-XX:AOTMode=create"
+                || flag.starts_with("-XX:AOTCacheOutput="))
+        {
+            continue;
+        }
+        if !out.contains(&flag) {
+            out.push(flag);
+        }
+    }
+
+    if !out.iter().any(|f| f == "-XX:+DisableExplicitGC") {
+        out.push("-XX:+DisableExplicitGC".to_string());
+    }
+
+    if is_mc_26_3_plus
+        && allow_stack_shadow
+        && !out.iter().any(|f| f.starts_with("-XX:StackShadowPages="))
+    {
+        out.push("-XX:StackShadowPages=32".to_string());
+    }
+
+    if jdk_major >= 25
+        && compact_object_headers
+        && !out.iter().any(|f| f == "-XX:+UseCompactObjectHeaders")
+    {
+        out.push("-XX:+UseCompactObjectHeaders".to_string());
+    }
+
+    out
+}
+
+/// Generates a deterministic 3-tier GC + heap [`JvmProfile`] for Minecraft `>=26.1` (Java 25):
+/// - **Low-End (`total_ram_mb <= 10240` OR `L <= 4`):** Tuned G1GC (`-XX:MaxGCPauseMillis=50`,
+///   `G1HeapRegionSize=8M`, `CICompilerCount=2`, no `AlwaysPreTouch`), heap `2G/3G` (iGPU) or
+///   `3G/4G` (dGPU).
+/// - **Mid-Range (`10240 < total_ram_mb <= 16384` AND `L >= 6`):** Generational ZGC
+///   (`-XX:+UseZGC`, `-XX:+AlwaysPreTouch`, `CICompilerCount=4`), heap `4G/4G` (`5G/6G` heavy modded).
+/// - **High-End (`total_ram_mb > 16384` AND `L >= 8`):** Generational ZGC
+///   (`-XX:+UseZGC`, `-XX:+AlwaysPreTouch`, `CICompilerCount=6`), heap `6G/6G` (`6G/8G` heavy modded).
+pub fn generate_modern_java25_jvm_profile(
+    hw: &HardwareProfile,
+    jdk_major: u32,
+    mc_version: &str,
+    heavy_modded: bool,
+    compact_object_headers: bool,
+) -> JvmProfile {
+    let tier = classify_hardware_tier(hw.usable_ram_mb, hw.logical_threads);
+    let is_igpu = hw.uses_igpu_uma();
+
+    let (gc, xms_mb, xmx_mb, always_pre_touch, mut flags) = match tier {
+        HardwareTier::LowEnd => {
+            let (xms, xmx) = if is_igpu { (2048, 3072) } else { (3072, 4096) };
+            let f = vec![
+                format!("-Xms{}", format_heap_arg(xms)),
+                format!("-Xmx{}", format_heap_arg(xmx)),
+                "-XX:+UseG1GC".to_string(),
+                "-XX:+UnlockExperimentalVMOptions".to_string(),
+                "-XX:G1NewSizePercent=20".to_string(),
+                "-XX:G1ReservePercent=20".to_string(),
+                "-XX:MaxGCPauseMillis=50".to_string(),
+                "-XX:G1HeapRegionSize=8M".to_string(),
+                "-XX:CICompilerCount=2".to_string(),
+                "-XX:+DisableExplicitGC".to_string(),
+                "-XX:+PerfDisableSharedMem".to_string(),
+            ];
+            (GcKind::G1GC, xms, xmx, false, f)
+        }
+        HardwareTier::MidRange => {
+            let (xms, xmx) = if heavy_modded {
+                (5120, 6144)
+            } else {
+                (4096, 4096)
+            };
+            let mut f = vec![
+                format!("-Xms{}", format_heap_arg(xms)),
+                format!("-Xmx{}", format_heap_arg(xmx)),
+                "-XX:+UseZGC".to_string(),
+            ];
+            if jdk_major == 21 {
+                f.push("-XX:+ZGenerational".to_string());
+            }
+            f.push("-XX:+AlwaysPreTouch".to_string());
+            f.push("-XX:CICompilerCount=4".to_string());
+            f.push("-XX:+DisableExplicitGC".to_string());
+            f.push("-XX:+PerfDisableSharedMem".to_string());
+            (GcKind::GenZGC, xms, xmx, true, f)
+        }
+        HardwareTier::HighEnd => {
+            let (xms, xmx) = if heavy_modded {
+                (6144, 8192)
+            } else {
+                (6144, 6144)
+            };
+            let mut f = vec![
+                format!("-Xms{}", format_heap_arg(xms)),
+                format!("-Xmx{}", format_heap_arg(xmx)),
+                "-XX:+UseZGC".to_string(),
+            ];
+            if jdk_major == 21 {
+                f.push("-XX:+ZGenerational".to_string());
+            }
+            f.push("-XX:+AlwaysPreTouch".to_string());
+            f.push("-XX:CICompilerCount=6".to_string());
+            f.push("-XX:+DisableExplicitGC".to_string());
+            f.push("-XX:+PerfDisableSharedMem".to_string());
+            (GcKind::GenZGC, xms, xmx, true, f)
+        }
+    };
+
+    flags = sanitize_jvm_flags(flags, jdk_major, mc_version, compact_object_headers);
+
+    JvmProfile {
+        gc,
+        jdk_major,
+        safe_heap_mb: xmx_mb,
+        xms_mb,
+        xmx_mb,
+        physical_headroom_mb: hw.usable_ram_mb as i64 - xmx_mb as i64,
+        always_pre_touch,
+        flags,
     }
 }

@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::downloader::DataLayout;
 use crate::error::{LaunchError, Result};
 use crate::launcher::LaunchProfileKind;
+use crate::mods::{
+    deostone_client_flavor_for, remove_managed_deostone_client_mod,
+    supports_bundled_deostone_client,
+};
 
 pub const DEFAULT_INSTANCE_ID: &str = "1.8.9-pvp";
 const INSTANCE_META_FILE: &str = "instance.json";
@@ -79,6 +83,27 @@ impl GraphicsApiOverride {
             _ => Self::Auto,
         }
     }
+
+    /// Maps Deostone's per-instance Graphics API override to Minecraft `>=26.2`'s
+    /// `options.txt` `graphicsApiPreference` value.
+    pub fn to_options_preference(self) -> &'static str {
+        match self {
+            Self::Auto => "default",
+            Self::Vulkan => "prefer_vulkan",
+            Self::OpenGL => "prefer_opengl",
+        }
+    }
+
+    /// Parses Minecraft `>=26.2`'s `options.txt` `graphicsApiPreference` value back into
+    /// Deostone's [`GraphicsApiOverride`].
+    pub fn from_options_preference(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "default" | "auto" => Some(Self::Auto),
+            "prefer_vulkan" | "vulkan" => Some(Self::Vulkan),
+            "prefer_opengl" | "opengl" => Some(Self::OpenGL),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -121,7 +146,75 @@ impl UpdateChannel {
     }
 }
 
+fn default_true_instance() -> bool {
+    true
+}
+
+pub const DEFAULT_MAX_BACKUPS_PER_WORLD: usize = 5;
+pub const DEFAULT_MAX_BACKUP_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+
+fn default_max_backups_per_world() -> usize {
+    DEFAULT_MAX_BACKUPS_PER_WORLD
+}
+
+fn default_max_backup_bytes() -> u64 {
+    DEFAULT_MAX_BACKUP_BYTES
+}
+
+#[derive(Deserialize)]
+struct InstanceMetadataSerde {
+    id: String,
+    name: String,
+    mc_version: String,
+    loader: ModLoader,
+    #[serde(default)]
+    loader_version: Option<String>,
+    profile_preset: LaunchProfileKind,
+    #[serde(default)]
+    force_opengl: bool,
+    #[serde(default)]
+    graphics_api_override: GraphicsApiOverride,
+    #[serde(default)]
+    quick_play_server: Option<String>,
+    #[serde(default)]
+    playtime_secs: u64,
+    #[serde(default)]
+    locked_mods: Vec<String>,
+    #[serde(default)]
+    update_channel: UpdateChannel,
+    #[serde(default)]
+    bundle_deostone_client: Option<bool>,
+    #[serde(default = "default_true_instance")]
+    compact_object_headers: bool,
+    #[serde(default)]
+    force_x11: bool,
+    #[serde(default)]
+    hardware_tuned: bool,
+    #[serde(default)]
+    sync_opt_out: bool,
+    #[serde(default = "default_true_instance")]
+    use_shared_pools: bool,
+    #[serde(default)]
+    heap_override_mb: Option<u32>,
+    #[serde(default)]
+    auto_backup_worlds: bool,
+    #[serde(default = "default_max_backups_per_world")]
+    max_backups_per_world: usize,
+    #[serde(default = "default_max_backup_bytes")]
+    max_backup_bytes: u64,
+    #[serde(default)]
+    skin_id: Option<String>,
+    #[serde(default)]
+    cape_id: Option<String>,
+    #[serde(default)]
+    remote_pack_url: Option<String>,
+    #[serde(default)]
+    last_synced_pack_version: Option<String>,
+    created_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "InstanceMetadataSerde")]
 pub struct InstanceMetadata {
     pub id: String,
     pub name: String,
@@ -142,7 +235,79 @@ pub struct InstanceMetadata {
     pub locked_mods: Vec<String>,
     #[serde(default)]
     pub update_channel: UpdateChannel,
+    pub bundle_deostone_client: bool,
+    #[serde(default = "default_true_instance")]
+    pub compact_object_headers: bool,
+    #[serde(default)]
+    pub force_x11: bool,
+    #[serde(default)]
+    pub hardware_tuned: bool,
+    #[serde(default)]
+    pub sync_opt_out: bool,
+    #[serde(default = "default_true_instance")]
+    pub use_shared_pools: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap_override_mb: Option<u32>,
+    #[serde(default)]
+    pub auto_backup_worlds: bool,
+    #[serde(default = "default_max_backups_per_world")]
+    pub max_backups_per_world: usize,
+    #[serde(default = "default_max_backup_bytes")]
+    pub max_backup_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cape_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_pack_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_pack_version: Option<String>,
     pub created_at: String,
+}
+
+impl From<InstanceMetadataSerde> for InstanceMetadata {
+    fn from(raw: InstanceMetadataSerde) -> Self {
+        let supported = supports_bundled_deostone_client(&raw.mc_version, raw.loader);
+        let bundle_deostone_client = match raw.bundle_deostone_client {
+            Some(val) => val && supported,
+            None => supported,
+        };
+        Self {
+            id: raw.id,
+            name: raw.name,
+            mc_version: raw.mc_version,
+            loader: raw.loader,
+            loader_version: raw.loader_version,
+            profile_preset: raw.profile_preset,
+            force_opengl: raw.force_opengl,
+            graphics_api_override: raw.graphics_api_override,
+            quick_play_server: raw.quick_play_server,
+            playtime_secs: raw.playtime_secs,
+            locked_mods: raw.locked_mods,
+            update_channel: raw.update_channel,
+            bundle_deostone_client,
+            compact_object_headers: raw.compact_object_headers,
+            force_x11: raw.force_x11,
+            hardware_tuned: raw.hardware_tuned,
+            sync_opt_out: raw.sync_opt_out,
+            use_shared_pools: raw.use_shared_pools,
+            heap_override_mb: raw.heap_override_mb,
+            auto_backup_worlds: raw.auto_backup_worlds,
+            max_backups_per_world: raw.max_backups_per_world,
+            max_backup_bytes: raw.max_backup_bytes,
+            skin_id: raw.skin_id.filter(|s| !s.trim().is_empty()),
+            cape_id: raw.cape_id.filter(|s| !s.trim().is_empty()),
+            remote_pack_url: raw.remote_pack_url.and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }),
+            last_synced_pack_version: raw.last_synced_pack_version.and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() { None } else { Some(t.to_string()) }
+            }),
+            created_at: raw.created_at,
+        }
+    }
 }
 
 impl InstanceMetadata {
@@ -159,17 +324,30 @@ pub fn instance_meta_path(instance_dir: &Path) -> PathBuf {
     instance_dir.join(INSTANCE_META_FILE)
 }
 
-/// Recommends `Ornithe` for `1.8.9`, `Forge` for other legacy `<= 1.13.x` versions,
-/// and `Fabric` for modern versions.
+/// Recommends `Ornithe` for `1.8.9`, `Vanilla` for other legacy `< 1.14` versions
+/// (e.g. `1.12.2`, `1.7.10`), and `Fabric` for modern versions (`>= 1.14` / `26.x`).
 pub fn recommended_loader_for_version(mc_version: &str) -> ModLoader {
     let trimmed = mc_version.trim();
     if trimmed == "1.8.9" {
         ModLoader::Ornithe
-    } else if is_legacy_optifine_mc_version(trimmed) {
-        ModLoader::Forge
+    } else if is_legacy_pre_1_14_mc_version(trimmed) {
+        ModLoader::Vanilla
     } else {
         ModLoader::Fabric
     }
+}
+
+/// Returns true for legacy Minecraft versions `< 1.14` (`1.0` through `1.13.x`).
+pub fn is_legacy_pre_1_14_mc_version(mc_version: &str) -> bool {
+    let core = mc_version.trim().split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let Some(major) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return false;
+    };
+    major == 1 && minor <= 13
 }
 
 /// Returns true for legacy Minecraft versions `<= 1.12.2` (1.0 through 1.12.x).
@@ -387,6 +565,20 @@ pub fn ensure_default_and_migrate(layout: &DataLayout) -> Result<()> {
             playtime_secs: 0,
             locked_mods: Vec::new(),
             update_channel: UpdateChannel::Release,
+            bundle_deostone_client: supports_bundled_deostone_client("1.8.9", ModLoader::Ornithe),
+            compact_object_headers: true,
+            force_x11: false,
+            hardware_tuned: false,
+            sync_opt_out: false,
+            use_shared_pools: true,
+            heap_override_mb: None,
+            auto_backup_worlds: false,
+            max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
+            max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
+            skin_id: None,
+            cape_id: None,
+            remote_pack_url: None,
+            last_synced_pack_version: None,
             created_at: current_utc_iso8601(),
         };
         save_instance_metadata(&default_dir, &meta)?;
@@ -423,6 +615,20 @@ pub fn ensure_default_and_migrate(layout: &DataLayout) -> Result<()> {
             playtime_secs: 0,
             locked_mods: Vec::new(),
             update_channel: UpdateChannel::Release,
+            bundle_deostone_client: supports_bundled_deostone_client("1.8.9", ModLoader::Ornithe),
+            compact_object_headers: true,
+            force_x11: false,
+            hardware_tuned: false,
+            sync_opt_out: false,
+            use_shared_pools: true,
+            heap_override_mb: None,
+            auto_backup_worlds: false,
+            max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
+            max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
+            skin_id: None,
+            cape_id: None,
+            remote_pack_url: None,
+            last_synced_pack_version: None,
             created_at: current_utc_iso8601(),
         };
         save_instance_metadata(&default_dir, &meta)?;
@@ -482,6 +688,9 @@ pub fn create_instance_with_loader_version(
         LaunchError::io(format!("failed to create {}", instance_dir.display()), e)
     })?;
 
+    // Seed baseline configs/files from `<data_dir>/instance-template/` before metadata & Settings Sync.
+    let _ = seed_instance_from_template(layout, &instance_dir)?;
+
     let meta = InstanceMetadata {
         id,
         name: trimmed_name.to_string(),
@@ -495,10 +704,81 @@ pub fn create_instance_with_loader_version(
         playtime_secs: 0,
         locked_mods: Vec::new(),
         update_channel: UpdateChannel::Release,
+        bundle_deostone_client: supports_bundled_deostone_client(trimmed_ver, loader),
+        compact_object_headers: true,
+        force_x11: false,
+        hardware_tuned: false,
+        sync_opt_out: false,
+        use_shared_pools: true,
+        heap_override_mb: None,
+        auto_backup_worlds: false,
+        max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
+        max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
+        skin_id: None,
+        cape_id: None,
+        remote_pack_url: None,
+        last_synced_pack_version: None,
         created_at: current_utc_iso8601(),
     };
     save_instance_metadata(&instance_dir, &meta)?;
     Ok(meta)
+}
+
+/// Recursively copies baseline configs and files from `<data_dir>/instance-template/`
+/// into `instance_dir` when a new instance is created (before Settings Sync runs).
+/// Never copies `instance.json` or follows symlinks. Returns the number of files copied.
+pub fn seed_instance_from_template(layout: &DataLayout, instance_dir: &Path) -> Result<usize> {
+    let template_dir = layout.instance_template_dir();
+    if !template_dir.is_dir() {
+        return Ok(0);
+    }
+    copy_template_dir_recursive(&template_dir, instance_dir, true)
+}
+
+fn copy_template_dir_recursive(src_dir: &Path, dst_dir: &Path, is_root: bool) -> Result<usize> {
+    let mut copied = 0usize;
+    let entries = fs::read_dir(src_dir)
+        .map_err(|e| LaunchError::io(format!("failed to read {}", src_dir.display()), e))?;
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&src_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = src_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if is_root && name.eq_ignore_ascii_case(INSTANCE_META_FILE) {
+            continue;
+        }
+        let dst_path = dst_dir.join(name);
+        if meta.is_dir() {
+            fs::create_dir_all(&dst_path).map_err(|e| {
+                LaunchError::io(format!("failed to create {}", dst_path.display()), e)
+            })?;
+            copied += copy_template_dir_recursive(&src_path, &dst_path, false)?;
+        } else if meta.is_file() {
+            if let Some(parent) = dst_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    LaunchError::io(format!("failed to create {}", parent.display()), e)
+                })?;
+            }
+            fs::copy(&src_path, &dst_path).map_err(|e| {
+                LaunchError::io(
+                    format!(
+                        "failed to copy template file {} -> {}",
+                        src_path.display(),
+                        dst_path.display()
+                    ),
+                    e,
+                )
+            })?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
 }
 
 pub fn save_instance_metadata(instance_dir: &Path, meta: &InstanceMetadata) -> Result<()> {
@@ -519,7 +799,7 @@ pub fn save_instance_metadata(instance_dir: &Path, meta: &InstanceMetadata) -> R
     Ok(())
 }
 
-fn allocate_unique_instance_id(layout: &DataLayout, name: &str) -> String {
+pub(crate) fn allocate_unique_instance_id(layout: &DataLayout, name: &str) -> String {
     let base_id = sanitize_instance_id(name);
     let mut id = base_id.clone();
     let mut suffix = 2u32;
@@ -530,7 +810,7 @@ fn allocate_unique_instance_id(layout: &DataLayout, name: &str) -> String {
     id
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path, prefer_hardlink: bool) -> Result<()> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path, prefer_hardlink: bool) -> Result<()> {
     fs::create_dir_all(dst).map_err(|e| {
         LaunchError::io(format!("failed to create directory {}", dst.display()), e)
     })?;
@@ -617,6 +897,20 @@ pub fn clone_instance(
         playtime_secs: 0,
         locked_mods: source.locked_mods,
         update_channel: source.update_channel,
+        bundle_deostone_client: source.bundle_deostone_client,
+        compact_object_headers: source.compact_object_headers,
+        force_x11: source.force_x11,
+        hardware_tuned: false,
+        sync_opt_out: false,
+        use_shared_pools: source.use_shared_pools,
+        heap_override_mb: source.heap_override_mb,
+        auto_backup_worlds: source.auto_backup_worlds,
+        max_backups_per_world: source.max_backups_per_world,
+        max_backup_bytes: source.max_backup_bytes,
+        skin_id: source.skin_id,
+        cape_id: source.cape_id,
+        remote_pack_url: source.remote_pack_url,
+        last_synced_pack_version: source.last_synced_pack_version,
         created_at: current_utc_iso8601(),
     };
     save_instance_metadata(&dest_dir, &cloned)?;
@@ -630,9 +924,7 @@ pub fn delete_instance(layout: &DataLayout, id: &str) -> Result<InstanceMetadata
         return Err(LaunchError::Other(format!("instance '{id}' does not exist")));
     }
 
-    fs::remove_dir_all(&dir).map_err(|e| {
-        LaunchError::io(format!("failed to delete instance directory {}", dir.display()), e)
-    })?;
+    crate::pools::safe_remove_instance_dir(&dir)?;
 
     let remaining = list_instances(layout)?;
     let fallback = remaining
@@ -1058,6 +1350,67 @@ pub fn set_instance_update_channel(
     set_instance_update_channel_in_layout(&layout, instance_id, channel)
 }
 
+/// Persists `bundle_deostone_client` for `instance_id` inside `layout`.
+/// When toggled OFF, immediately removes any managed `deostone-client*.jar` from
+/// `<instance>/mods/` and cleans its `.deostone-mod-manifest.json` entry.
+pub fn set_instance_bundle_deostone_client_in_layout(
+    layout: &DataLayout,
+    instance_id: &str,
+    enabled: bool,
+) -> Result<bool> {
+    let mut meta = load_instance(layout, instance_id)?;
+    let flavor = deostone_client_flavor_for(&meta.mc_version, meta.loader);
+    let effective = enabled && flavor.is_some();
+    meta.bundle_deostone_client = effective;
+    let instance_dir = layout.instance_dir(instance_id);
+    save_instance_metadata(&instance_dir, &meta)?;
+    if !effective {
+        if let Some(flavor) = flavor {
+            let _ = remove_managed_deostone_client_mod(&instance_dir, flavor)?;
+        }
+    }
+    Ok(effective)
+}
+
+/// Persists `bundle_deostone_client` for `instance_id` in the default data layout.
+pub fn set_instance_bundle_deostone_client(instance_id: &str, enabled: bool) -> Result<bool> {
+    let layout = DataLayout::resolve(None)?;
+    set_instance_bundle_deostone_client_in_layout(&layout, instance_id, enabled)
+}
+
+/// Persists `remote_pack_url` (and clears `last_synced_pack_version` when the URL changes or is cleared)
+/// for `instance_id` inside `layout`.
+pub fn set_instance_remote_pack_url_in_layout(
+    layout: &DataLayout,
+    instance_id: &str,
+    remote_pack_url: Option<String>,
+) -> Result<InstanceMetadata> {
+    let mut meta = load_instance(layout, instance_id)?;
+    let normalized = remote_pack_url.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+    if meta.remote_pack_url != normalized {
+        meta.last_synced_pack_version = None;
+    }
+    meta.remote_pack_url = normalized;
+    save_instance_metadata(&layout.instance_dir(instance_id), &meta)?;
+    Ok(meta)
+}
+
+/// Persists `remote_pack_url` for `instance_id` in the default data layout.
+pub fn set_instance_remote_pack_url(
+    instance_id: &str,
+    remote_pack_url: Option<String>,
+) -> Result<InstanceMetadata> {
+    let layout = DataLayout::resolve(None)?;
+    set_instance_remote_pack_url_in_layout(&layout, instance_id, remote_pack_url)
+}
+
 /// Known client-only mod prefixes/slugs excluded when exporting a local server.
 pub const CLIENT_ONLY_SERVER_EXPORT_MODS: &[&str] = &[
     "sodium",
@@ -1236,7 +1589,285 @@ pub fn export_local_server_in_dir(
     Ok(summary)
 }
 
-fn current_utc_iso8601() -> String {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SmpServerExportSummary {
+    pub exported_mods: Vec<String>,
+    pub stripped_client_mods: Vec<String>,
+    pub unknown_mods: Vec<String>,
+    pub config_copied: bool,
+    pub java_major: u32,
+    pub uses_gen_zgc: bool,
+    pub mc_version: String,
+}
+
+fn build_smp_server_jvm_args(mc_version: &str, java_major: u32) -> (String, bool) {
+    let is_26_plus = deostone_probe::parse_mc_26_minor(mc_version).is_some();
+    if is_26_plus && java_major >= 25 {
+        // JDK 25 ZGC is generational by default (never pass -XX:+ZGenerational on JDK >= 23).
+        (
+            "-Xms4G -Xmx4G -XX:+UseZGC -XX:-ZUncommit -XX:+UseCompactObjectHeaders -XX:+DisableExplicitGC"
+                .to_string(),
+            true,
+        )
+    } else if java_major >= 21 {
+        (
+            "-Xms2G -Xmx4G -XX:+UseG1GC -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:MaxGCPauseMillis=50 -XX:+DisableExplicitGC"
+                .to_string(),
+            false,
+        )
+    } else {
+        (
+            "-Xms2G -Xmx4G -XX:+UseG1GC -XX:+DisableExplicitGC".to_string(),
+            false,
+        )
+    }
+}
+
+/// Exports a ready-to-run SMP server directory from an instance folder (`instance_dir`) into `output_dir`.
+///
+/// - Classifies every enabled `.jar` in `<instance_dir>/mods/` using `fabric.mod.json` `environment`,
+///   cached Modrinth `client_side`/`server_side` metadata, Deostone managed client detection, and
+///   known client-only filename fallback for unclassified non-Fabric JARs.
+/// - Copies only `Both`, `ServerOnly`, and `Unknown` mods (recording `Unknown` mods in the summary
+///   and `README-SERVER.txt` warning list), stripping all `ClientOnly` mods.
+/// - Copies `<instance_dir>/config/` into `<output_dir>/config/`.
+/// - Generates tuned `start.bat`, `start.sh` (`chmod +x` on Unix), and `README-SERVER.txt`.
+pub fn export_smp_server(instance_dir: &Path, output_dir: &Path) -> Result<SmpServerExportSummary> {
+    if !instance_dir.is_dir() {
+        return Err(LaunchError::Other(format!(
+            "instance directory not found: {}",
+            instance_dir.display()
+        )));
+    }
+    fs::create_dir_all(output_dir).map_err(|e| {
+        LaunchError::io(
+            format!("failed to create server output dir {}", output_dir.display()),
+            e,
+        )
+    })?;
+
+    let raw_meta_bytes = fs::read(instance_dir.join("instance.json")).ok();
+    let meta_opt: Option<InstanceMetadata> = raw_meta_bytes
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok());
+    let meta_json_opt: Option<serde_json::Value> = raw_meta_bytes
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok());
+
+    let mc_version = meta_opt
+        .as_ref()
+        .map(|m| m.mc_version.clone())
+        .or_else(|| {
+            meta_json_opt
+                .as_ref()
+                .and_then(|v| v.get("mc_version"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "1.21.11".to_string());
+    let loader = meta_opt
+        .as_ref()
+        .map(|m| m.loader)
+        .or_else(|| {
+            meta_json_opt
+                .as_ref()
+                .and_then(|v| v.get("loader"))
+                .and_then(|v| serde_json::from_value::<ModLoader>(v.clone()).ok())
+        })
+        .unwrap_or(ModLoader::Fabric);
+    let java_major = crate::runtime::select_required_java_major(None, &mc_version, loader);
+
+    let java_bin = if let (Ok(layout), Some(meta)) = (DataLayout::resolve(None), &meta_opt) {
+        resolve_server_java_bin(&layout, meta)
+    } else {
+        PathBuf::from("java")
+    };
+
+    let mut summary = SmpServerExportSummary {
+        java_major,
+        mc_version: mc_version.clone(),
+        ..Default::default()
+    };
+
+    let src_config = instance_dir.join("config");
+    if src_config.is_dir() {
+        copy_dir_recursive(&src_config, &output_dir.join("config"), false)?;
+        summary.config_copied = true;
+    }
+
+    let dst_mods = output_dir.join("mods");
+    fs::create_dir_all(&dst_mods).map_err(|e| {
+        LaunchError::io(
+            format!("failed to create server mods dir {}", dst_mods.display()),
+            e,
+        )
+    })?;
+
+    let src_mods = instance_dir.join("mods");
+    if src_mods.is_dir() {
+        let mod_manifest = crate::mod_manager::load_mod_manifest(&src_mods);
+        let mut entries: Vec<_> = fs::read_dir(&src_mods)
+            .map_err(|e| LaunchError::io(format!("failed to read {}", src_mods.display()), e))?
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+
+        for entry in entries {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(fname) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            if !fname.to_ascii_lowercase().ends_with(".jar") {
+                continue;
+            }
+
+            let manifest_key = crate::mod_manager::mod_manifest_key(&fname);
+            let manifest_entry = mod_manifest.entries.get(&manifest_key);
+            let mut side =
+                crate::mod_manager::classify_mod_jar_side(&path, &fname, manifest_entry);
+            if side == crate::mod_manager::ModSide::Unknown && is_client_only_mod_filename(&fname) {
+                side = crate::mod_manager::ModSide::ClientOnly;
+            }
+
+            match side {
+                crate::mod_manager::ModSide::ClientOnly => {
+                    summary.stripped_client_mods.push(fname);
+                }
+                crate::mod_manager::ModSide::Both | crate::mod_manager::ModSide::ServerOnly => {
+                    let dest = dst_mods.join(&fname);
+                    fs::copy(&path, &dest).map_err(|e| {
+                        LaunchError::io(
+                            format!(
+                                "failed to copy server mod {} to {}",
+                                path.display(),
+                                dest.display()
+                            ),
+                            e,
+                        )
+                    })?;
+                    summary.exported_mods.push(fname);
+                }
+                crate::mod_manager::ModSide::Unknown => {
+                    let dest = dst_mods.join(&fname);
+                    fs::copy(&path, &dest).map_err(|e| {
+                        LaunchError::io(
+                            format!(
+                                "failed to copy unknown-side mod {} to {}",
+                                path.display(),
+                                dest.display()
+                            ),
+                            e,
+                        )
+                    })?;
+                    summary.exported_mods.push(fname.clone());
+                    summary.unknown_mods.push(fname);
+                }
+            }
+        }
+    }
+
+    let (jvm_args, uses_gen_zgc) = build_smp_server_jvm_args(&mc_version, java_major);
+    summary.uses_gen_zgc = uses_gen_zgc;
+
+    let java_str = java_bin.display().to_string();
+    let start_bat = format!(
+        "@echo off\r\nREM Deostone SMP Server ({mc_version}, Java {java_major})\r\n\"{java_str}\" {jvm_args} -jar server.jar nogui\r\npause\r\n"
+    );
+    fs::write(output_dir.join("start.bat"), start_bat).map_err(|e| {
+        LaunchError::io(
+            format!("failed to write {}", output_dir.join("start.bat").display()),
+            e,
+        )
+    })?;
+
+    let start_sh_path = output_dir.join("start.sh");
+    let start_sh = format!(
+        "#!/usr/bin/env sh\n# Deostone SMP Server ({mc_version}, Java {java_major})\n\"{java_str}\" {jvm_args} -jar server.jar nogui\n"
+    );
+    fs::write(&start_sh_path, start_sh).map_err(|e| {
+        LaunchError::io(format!("failed to write {}", start_sh_path.display()), e)
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&start_sh_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(&start_sh_path, perms);
+        }
+    }
+
+    let gc_label = if uses_gen_zgc {
+        "Generational ZGC + Compact Object Headers"
+    } else {
+        "G1GC"
+    };
+    let mut readme = String::new();
+    readme.push_str("Deostone SMP Server Export\n");
+    readme.push_str("==========================\n\n");
+    readme.push_str(&format!("Minecraft Version: {mc_version}\n"));
+    readme.push_str(&format!("Loader: {}\n", loader.as_str()));
+    readme.push_str(&format!("Target Java Runtime: Java {java_major} ({gc_label})\n"));
+    readme.push_str(&format!("Exported Server Mods: {}\n", summary.exported_mods.len()));
+    readme.push_str(&format!(
+        "Stripped Client-Only Mods: {}\n",
+        summary.stripped_client_mods.len()
+    ));
+    readme.push_str(&format!(
+        "Unknown-Side Mods Included (review below): {}\n\n",
+        summary.unknown_mods.len()
+    ));
+    readme.push_str("Quick Start:\n");
+    readme.push_str("1. Download your loader server JAR (Fabric/Ornithe/NeoForge/Forge) and name it `server.jar` in this folder.\n");
+    readme.push_str("2. Run `start.bat` (Windows) or `./start.sh` (Linux/macOS).\n");
+    readme.push_str("3. Accept the Minecraft EULA in `eula.txt` (`eula=true`) and start the server again.\n\n");
+
+    readme.push_str("Stripped Client-Only Mods:\n");
+    if summary.stripped_client_mods.is_empty() {
+        readme.push_str("  (none)\n");
+    } else {
+        for m in &summary.stripped_client_mods {
+            readme.push_str(&format!("  - {m}\n"));
+        }
+    }
+
+    readme.push_str("\nUnknown-Side Mods (double-check if server fails to boot with client-class errors):\n");
+    if summary.unknown_mods.is_empty() {
+        readme.push_str("  (none)\n");
+    } else {
+        for m in &summary.unknown_mods {
+            readme.push_str(&format!("  - {m}\n"));
+        }
+    }
+
+    let readme_path = output_dir.join("README-SERVER.txt");
+    fs::write(&readme_path, readme)
+        .map_err(|e| LaunchError::io(format!("failed to write {}", readme_path.display()), e))?;
+
+    Ok(summary)
+}
+
+/// Convenience wrapper for [`export_smp_server`] resolving `instance_id` via the default `DataLayout`.
+pub fn export_smp_server_for_instance(
+    instance_id: &str,
+    output_dir: &Path,
+) -> Result<SmpServerExportSummary> {
+    let layout = DataLayout::resolve(None)?;
+    let meta = load_instance(&layout, instance_id)?;
+    let instance_dir = meta.instance_dir(&layout);
+    export_smp_server(&instance_dir, output_dir)
+}
+
+pub(crate) fn current_utc_iso8601() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

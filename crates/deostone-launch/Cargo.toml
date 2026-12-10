@@ -21,3 +21,7 @@ tar = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "fs", "time"] }
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+junction = "2.1"

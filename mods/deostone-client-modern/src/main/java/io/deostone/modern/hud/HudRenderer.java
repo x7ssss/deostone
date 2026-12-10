@@ -9,11 +9,17 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
 
 import java.util.Collection;
 
@@ -64,6 +70,8 @@ public final class HudRenderer {
     private final HudTelemetryBuffer previewTelemetryBuffer = new HudTelemetryBuffer();
     private final KeystrokesOverlay keystrokesOverlay = new KeystrokesOverlay();
     private final KeystrokesOverlay previewKeystrokesOverlay = new KeystrokesOverlay();
+    private final ArmorStatusOverlay armorStatusOverlay = new ArmorStatusOverlay();
+    private final PotionStatusOverlay potionStatusOverlay = new PotionStatusOverlay();
     private final StringBuilder combatBuf = new StringBuilder(32);
 
     private int lastTelemetryWidth = 128;
@@ -71,22 +79,85 @@ public final class HudRenderer {
     private int lastCombatWidth = 112;
     private int lastCombatHeight = 58;
 
+    // Tick-sampled telemetry context (updated in ClientTickEvents.END_CLIENT_TICK)
+    private int cachedDimKind = HudTelemetryBuffer.DIM_OTHER;
+    private ResourceKey<Biome> cachedBiomeKey = null;
+    private String cachedBiomeName = "";
+    private int cachedBiomeX = Integer.MIN_VALUE;
+    private int cachedBiomeY = Integer.MIN_VALUE;
+    private int cachedBiomeZ = Integer.MIN_VALUE;
+
     public HudRenderer(ModuleRegistry registry) {
         this.registry = registry;
     }
 
+    public void onClientTick(Minecraft mc) {
+        armorStatusOverlay.updateTick(mc);
+        potionStatusOverlay.updateTick(mc);
+        updateTelemetryTick(mc);
+    }
+
+    private void updateTelemetryTick(Minecraft mc) {
+        if (mc.player == null || mc.level == null) {
+            cachedDimKind = HudTelemetryBuffer.DIM_OTHER;
+            cachedBiomeKey = null;
+            cachedBiomeName = "";
+            return;
+        }
+        ResourceKey<Level> dim = mc.level.dimension();
+        if (Level.OVERWORLD.equals(dim)) {
+            cachedDimKind = HudTelemetryBuffer.DIM_OVERWORLD;
+        } else if (Level.NETHER.equals(dim)) {
+            cachedDimKind = HudTelemetryBuffer.DIM_NETHER;
+        } else {
+            cachedDimKind = HudTelemetryBuffer.DIM_OTHER;
+        }
+
+        DeostoneModule telemetry = registry.get(ModuleRegistry.HUD_TELEMETRY);
+        if (telemetry == null || !telemetry.isEnabled() || !telemetry.state().showBiome) {
+            return;
+        }
+        BlockPos pos = mc.player.blockPosition();
+        if (pos.getX() != cachedBiomeX || pos.getY() != cachedBiomeY || pos.getZ() != cachedBiomeZ || cachedBiomeName.isEmpty()) {
+            cachedBiomeX = pos.getX();
+            cachedBiomeY = pos.getY();
+            cachedBiomeZ = pos.getZ();
+            Holder<Biome> holder = mc.level.getBiome(pos);
+            ResourceKey<Biome> key = holder.unwrapKey().orElse(null);
+            if (key != null && !key.equals(cachedBiomeKey)) {
+                cachedBiomeKey = key;
+                cachedBiomeName = Component.translatable(key.identifier().toLanguageKey("biome")).getString();
+            } else if (key == null) {
+                cachedBiomeKey = null;
+                cachedBiomeName = "";
+            }
+        }
+    }
+
     public void renderInGame(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) {
+        if (mc.player == null || mc.gui.hud.isHidden()) {
             return;
         }
         if (mc.gui.screen() instanceof HudEditorScreen) {
             return; // HudEditorScreen renders interactive preview boxes
         }
 
+        boolean inF3 = mc.getDebugOverlay().showDebugScreen();
+
         DeostoneModule telemetry = registry.get(ModuleRegistry.HUD_TELEMETRY);
         if (telemetry != null && telemetry.isEnabled()) {
             renderTelemetry(g, mc, telemetry.state().hudX, telemetry.state().hudY, 1.0f, false);
+        }
+
+        DeostoneModule armor = registry.get(ModuleRegistry.ARMOR_STATUS);
+        if (armor != null && armor.isEnabled() && !(inF3 && armor.state().hideInF3)) {
+            renderArmorStatus(g, mc, armor.state().hudX, armor.state().hudY, 1.0f, false);
+        }
+
+        DeostoneModule potion = registry.get(ModuleRegistry.POTION_STATUS);
+        if (potion != null && potion.isEnabled() && !(inF3 && potion.state().hideInF3)) {
+            renderPotionStatus(g, mc, potion.state().hudX, potion.state().hudY, 1.0f, false);
         }
 
         DeostoneModule combat = registry.get(ModuleRegistry.HUD_COMBAT_STATUS);
@@ -112,6 +183,9 @@ public final class HudRenderer {
         boolean showFps = mod == null || mod.state().showFps;
         boolean showPing = mod == null || mod.state().showPing;
         boolean showCoords = mod == null || mod.state().showCoords;
+        boolean showNether = mod != null && mod.state().showNetherCoords;
+        boolean showBiome = mod != null && mod.state().showBiome;
+        boolean hideXyz = mod != null && mod.state().hideXyz;
         boolean showFacing = mod != null && mod.state().showFacing;
         boolean hideBg = mod != null && mod.state().hideBackground;
 
@@ -124,12 +198,27 @@ public final class HudRenderer {
         }
         String top = telemetryBuffer.updateTopLine(mc.getFps(), ping, System.currentTimeMillis(), showFps, showPing);
         String pos = player != null
-                ? telemetryBuffer.updatePosLine(player.getBlockX(), player.getBlockY(), player.getBlockZ(), player.getYRot(), showCoords, showFacing)
-                : telemetryBuffer.updatePosLine(0, 0, 0, 0.0f, showCoords, showFacing);
+                ? telemetryBuffer.updatePosLine(
+                        player.getBlockX(),
+                        player.getBlockY(),
+                        player.getBlockZ(),
+                        player.getYRot(),
+                        cachedDimKind,
+                        showCoords,
+                        showNether,
+                        hideXyz,
+                        showFacing
+                )
+                : telemetryBuffer.updatePosLine(
+                        0, 0, 0, 0.0f, HudTelemetryBuffer.DIM_OVERWORLD,
+                        showCoords, showNether, hideXyz, showFacing
+                );
+        String biome = showBiome ? (cachedBiomeName.isEmpty() && editorPreview ? "Plains" : cachedBiomeName) : "";
 
         boolean hasTop = !top.isEmpty();
         boolean hasPos = !pos.isEmpty();
-        if (!hasTop && !hasPos) {
+        boolean hasBiome = !biome.isEmpty();
+        if (!hasTop && !hasPos && !hasBiome) {
             if (!editorPreview) {
                 return;
             }
@@ -137,12 +226,17 @@ public final class HudRenderer {
             hasTop = true;
         }
 
-        int w = Math.max(hasTop ? font.width(top) : 0, hasPos ? font.width(pos) : 0) + 12;
-        int h = (hasTop && hasPos) ? 26 : 16;
+        int lineCount = (hasTop ? 1 : 0) + (hasPos ? 1 : 0) + (hasBiome ? 1 : 0);
+        int maxW = Math.max(
+                hasTop ? font.width(top) : 0,
+                Math.max(hasPos ? font.width(pos) : 0, hasBiome ? font.width(biome) : 0)
+        );
+        int w = maxW + 12;
+        int h = 6 + lineCount * 10;
         lastTelemetryWidth = w;
         lastTelemetryHeight = h;
 
-        drawTelemetryBox(g, font, x, y, w, h, top, pos, hasTop, hasPos, hideBg, alpha);
+        drawTelemetryBox(g, font, x, y, w, h, top, pos, biome, hasTop, hasPos, hasBiome, hideBg, alpha);
     }
 
     public void renderTelemetryPreview(
@@ -157,24 +251,37 @@ public final class HudRenderer {
         boolean showFps = state == null || state.showFps;
         boolean showPing = state == null || state.showPing;
         boolean showCoords = state == null || state.showCoords;
+        boolean showNether = state != null && state.showNetherCoords;
+        boolean showBiome = state != null && state.showBiome;
+        boolean hideXyz = state != null && state.hideXyz;
         boolean showFacing = state != null && state.showFacing;
         boolean hideBg = state != null && state.hideBackground;
 
         String top = previewTelemetryBuffer.updateTopLine(240, 18, System.currentTimeMillis(), showFps, showPing);
-        String pos = previewTelemetryBuffer.updatePosLine(109, 64, 254, 180.0f, showCoords, showFacing);
+        String pos = previewTelemetryBuffer.updatePosLine(
+                109, 64, 254, 180.0f, HudTelemetryBuffer.DIM_OVERWORLD,
+                showCoords, showNether, hideXyz, showFacing
+        );
+        String biome = showBiome ? "Plains" : "";
 
         boolean hasTop = !top.isEmpty();
         boolean hasPos = !pos.isEmpty();
-        if (!hasTop && !hasPos) {
+        boolean hasBiome = !biome.isEmpty();
+        if (!hasTop && !hasPos && !hasBiome) {
             g.centeredText(font, "Telemetry hidden (enable a line)", boxX + boxW / 2, boxY + (boxH - 8) / 2, Theme.TEXT_SECONDARY);
             return;
         }
 
-        int w = Math.max(hasTop ? font.width(top) : 0, hasPos ? font.width(pos) : 0) + 12;
-        int h = (hasTop && hasPos) ? 26 : 16;
+        int lineCount = (hasTop ? 1 : 0) + (hasPos ? 1 : 0) + (hasBiome ? 1 : 0);
+        int maxW = Math.max(
+                hasTop ? font.width(top) : 0,
+                Math.max(hasPos ? font.width(pos) : 0, hasBiome ? font.width(biome) : 0)
+        );
+        int w = maxW + 12;
+        int h = 6 + lineCount * 10;
         int drawX = boxX + (boxW - w) / 2;
         int drawY = boxY + (boxH - h) / 2;
-        drawTelemetryBox(g, font, drawX, drawY, w, h, top, pos, hasTop, hasPos, hideBg, 1.0f);
+        drawTelemetryBox(g, font, drawX, drawY, w, h, top, pos, biome, hasTop, hasPos, hasBiome, hideBg, 1.0f);
     }
 
     private static void drawTelemetryBox(
@@ -186,8 +293,10 @@ public final class HudRenderer {
             int h,
             String top,
             String pos,
+            String biome,
             boolean hasTop,
             boolean hasPos,
+            boolean hasBiome,
             boolean hideBg,
             float alpha
     ) {
@@ -202,13 +311,17 @@ public final class HudRenderer {
                     Theme.withAlpha(Theme.BORDER, alpha)
             );
         }
-        if (hasTop && hasPos) {
-            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), hideBg);
-            g.text(font, pos, x + 6, y + 14, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), hideBg);
-        } else if (hasTop) {
-            g.text(font, top, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), hideBg);
-        } else {
-            g.text(font, pos, x + 6, y + 4, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), hideBg);
+        int drawY = y + 4;
+        if (hasTop) {
+            g.text(font, top, x + 6, drawY, Theme.withAlpha(Theme.TEXT_PRIMARY, alpha), hideBg);
+            drawY += 10;
+        }
+        if (hasPos) {
+            g.text(font, pos, x + 6, drawY, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), hideBg);
+            drawY += 10;
+        }
+        if (hasBiome) {
+            g.text(font, biome, x + 6, drawY, Theme.withAlpha(Theme.TEXT_SECONDARY, alpha), hideBg);
         }
     }
 
@@ -226,6 +339,42 @@ public final class HudRenderer {
             ProfileConfig.ModuleState state
     ) {
         previewKeystrokesOverlay.render(g, mc, registry.config(), state, x, y, 1.0f, false, true);
+    }
+
+    public void renderArmorStatus(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
+        DeostoneModule mod = registry.get(ModuleRegistry.ARMOR_STATUS);
+        ProfileConfig.ModuleState state = mod != null ? mod.state() : null;
+        armorStatusOverlay.render(g, mc.font, state, x, y, alpha, editorPreview, false);
+    }
+
+    public void renderArmorStatusPreview(
+            GuiGraphicsExtractor g,
+            Font font,
+            int boxX,
+            int boxY,
+            int boxW,
+            int boxH,
+            ProfileConfig.ModuleState state
+    ) {
+        armorStatusOverlay.renderPreviewInBox(g, font, boxX, boxY, boxW, boxH, state);
+    }
+
+    public void renderPotionStatus(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
+        DeostoneModule mod = registry.get(ModuleRegistry.POTION_STATUS);
+        ProfileConfig.ModuleState state = mod != null ? mod.state() : null;
+        potionStatusOverlay.render(g, mc.font, state, x, y, alpha, editorPreview, false);
+    }
+
+    public void renderPotionStatusPreview(
+            GuiGraphicsExtractor g,
+            Font font,
+            int boxX,
+            int boxY,
+            int boxW,
+            int boxH,
+            ProfileConfig.ModuleState state
+    ) {
+        potionStatusOverlay.renderPreviewInBox(g, font, boxX, boxY, boxW, boxH, state);
     }
 
     public void renderCombatStatus(GuiGraphicsExtractor g, Minecraft mc, int x, int y, float alpha, boolean editorPreview) {
@@ -384,6 +533,8 @@ public final class HudRenderer {
     public int widthFor(String id) {
         return switch (id) {
             case ModuleRegistry.HUD_TELEMETRY -> lastTelemetryWidth;
+            case ModuleRegistry.ARMOR_STATUS -> armorStatusOverlay.lastWidth();
+            case ModuleRegistry.POTION_STATUS -> potionStatusOverlay.lastWidth();
             case ModuleRegistry.KEYSTROKES -> KeystrokesOverlay.WIDTH;
             case ModuleRegistry.TOTEM_COUNTER -> TOTEM_WIDTH;
             default -> lastCombatWidth;
@@ -393,6 +544,8 @@ public final class HudRenderer {
     public int heightFor(String id) {
         return switch (id) {
             case ModuleRegistry.HUD_TELEMETRY -> lastTelemetryHeight;
+            case ModuleRegistry.ARMOR_STATUS -> armorStatusOverlay.lastHeight();
+            case ModuleRegistry.POTION_STATUS -> potionStatusOverlay.lastHeight();
             case ModuleRegistry.KEYSTROKES -> {
                 DeostoneModule mod = registry.get(ModuleRegistry.KEYSTROKES);
                 yield KeystrokesOverlay.heightFor(mod != null ? mod.state() : null);

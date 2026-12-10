@@ -7,6 +7,15 @@ use crate::model::{DisplaySession, GpuInfo, GpuVendor, HardwareProfile, TargetOs
 
 const IGPU_VRAM_THRESHOLD_MB: u64 = 512;
 
+/// Probes the currently available physical RAM in MiB without scanning CPU or GPUs.
+pub fn probe_available_ram_mb() -> u64 {
+    let mut sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    sys.refresh_memory();
+    sys.available_memory() / (1024 * 1024)
+}
+
 /// Probes the local system's CPU, usable memory, OS/session, and GPUs without
 /// creating a heavy graphics context.
 pub fn probe_system() -> HardwareProfile {

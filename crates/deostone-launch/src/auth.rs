@@ -690,6 +690,68 @@ pub async fn ensure_valid_minecraft_session(
 }
 
 /// Synchronous wrapper around [`ensure_valid_minecraft_session`].
+/// Returns `true` when `err` indicates a network/transport reachability failure
+/// (offline host, DNS failure, timeout, connection refused) rather than invalid
+/// credentials or an explicit auth server rejection.
+pub fn is_network_offline_error(err: &LaunchError) -> bool {
+    match err {
+        LaunchError::Http { source, .. } => {
+            // `reqwest::Error::status()` is `Some(...)` only when the server actually responded
+            // with an HTTP status code; transport/DNS/connect/timeout failures have `None`.
+            source.status().is_none()
+                && (source.is_connect() || source.is_timeout() || source.is_request())
+        }
+        _ => false,
+    }
+}
+
+/// Outcome of validating a Minecraft session with automatic offline fallback detection.
+#[derive(Debug, Clone)]
+pub enum AuthRefreshOutcome {
+    /// Account is ready to launch (either valid MSA session or already offline).
+    Valid(SavedAccount),
+    /// Microsoft token refresh failed because auth servers are unreachable; caller may
+    /// seamlessly launch using `cached_offline`.
+    OfflineFallbackAvailable {
+        cached_offline: SavedAccount,
+        reason: String,
+    },
+}
+
+/// Validates a Minecraft session and, if Microsoft auth refresh fails due to a network/offline
+/// error (not invalid credentials), returns [`AuthRefreshOutcome::OfflineFallbackAvailable`]
+/// with the cached offline profile.
+pub async fn ensure_valid_minecraft_session_with_offline_fallback(
+    layout: &DataLayout,
+    config: &DeostoneConfig,
+    account: &SavedAccount,
+) -> Result<AuthRefreshOutcome> {
+    match ensure_valid_minecraft_session(layout, config, account).await {
+        Ok(valid) => Ok(AuthRefreshOutcome::Valid(valid)),
+        Err(err) if account.kind == AccountKind::Microsoft && is_network_offline_error(&err) => {
+            Ok(AuthRefreshOutcome::OfflineFallbackAvailable {
+                cached_offline: SavedAccount::offline(&account.username),
+                reason: err.to_string(),
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+pub fn ensure_valid_minecraft_session_with_offline_fallback_blocking(
+    layout: &DataLayout,
+    config: &DeostoneConfig,
+    account: &SavedAccount,
+) -> Result<AuthRefreshOutcome> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| LaunchError::io("failed to create tokio runtime", e))?;
+    rt.block_on(ensure_valid_minecraft_session_with_offline_fallback(
+        layout, config, account,
+    ))
+}
+
 pub fn ensure_valid_minecraft_session_blocking(
     layout: &DataLayout,
     config: &DeostoneConfig,

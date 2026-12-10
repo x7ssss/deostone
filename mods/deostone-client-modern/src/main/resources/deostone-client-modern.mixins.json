@@ -5,6 +5,8 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "CameraZoomMixin",
+    "ChatQolComponentMixin",
+    "ChatQolScreenMixin",
     "ClientClockTimeMixin",
     "CrosshairMixin",
     "KeyMappingAccessor",
@@ -16,9 +18,14 @@
     "NickHiderChatMixin",
     "NickHiderNameTagMixin",
     "NickHiderTabMixin",
+    "PotionIconsMixin",
     "ReducedHurtCamMixin",
     "ScreenClarityMixin",
-    "TotemPopMixin"
+    "TooltipGraphicsMixin",
+    "TooltipPositionerMixin",
+    "TotemPopMixin",
+    "UnfocusedFpsMixin",
+    "WindowFocusMixin"
   ],
   "injectors": {
     "defaultRequire": 1

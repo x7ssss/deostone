@@ -19,6 +19,8 @@ import java.util.regex.Pattern;
 
 public final class ModuleRegistry {
     public static final String HUD_TELEMETRY = "hud_telemetry";
+    public static final String ARMOR_STATUS = "armor_status";
+    public static final String POTION_STATUS = "potion_status";
     public static final String HUD_COMBAT_STATUS = "hud_combat_status";
     public static final String KEYSTROKES = "keystrokes";
     public static final String TOGGLE_SPRINT = "toggle_sprint";
@@ -31,6 +33,9 @@ public final class ModuleRegistry {
     public static final String TOTEM_COUNTER = "totem_counter";
     public static final String SCREEN_CLARITY = "screen_clarity";
     public static final String TIME_CHANGER = "time_changer";
+    public static final String CHAT_QOL = "chat_qol";
+    public static final String SCROLLABLE_TOOLTIPS = "scrollable_tooltips";
+    public static final String UNFOCUSED_LIMITER = "unfocused_limiter";
 
     private final ProfileConfig config;
     private final ServerPolicyGate policyGate = new ServerPolicyGate();
@@ -61,22 +66,50 @@ public final class ModuleRegistry {
         register(
                 HUD_TELEMETRY,
                 "HUD Telemetry",
-                "Zero-allocation FPS (4 Hz), ping, XYZ, and facing overlay.",
+                "Zero-allocation FPS (4 Hz), ping, XYZ, Nether 1:8, biome, and facing overlay.",
                 Category.HUD,
                 true,
                 true,
                 8,
-                8
+                8,
+                new String[]{"fps", "ping", "latency", "coords", "coordinates", "xyz", "facing", "direction", "nether", "biome", "hide", "stream"},
+                new String[]{"Show FPS", "Show Ping", "Show Coordinates (XYZ)", "Show Nether 1:8", "Show Biome", "Hide XYZ", "Show Facing", "Hide Background"}
+        );
+        register(
+                ARMOR_STATUS,
+                "Armor Status",
+                "Worn armor durability HUD with Stat-Dense and Vanilla Hotbar layouts.",
+                Category.HUD,
+                true,
+                true,
+                8,
+                42,
+                new String[]{"armor", "armour", "durability", "gear", "helmet", "chestplate", "leggings", "boots", "unbreakable", "hotbar"},
+                new String[]{"Layout", "Durability Format", "Orientation", "Hide Unbreakable", "Low Durability Alert", "Hide Background", "Hide in F3"}
+        );
+        register(
+                POTION_STATUS,
+                "Potion Status",
+                "Active status effects HUD with timers, progress bars, and blink alerts.",
+                Category.HUD,
+                true,
+                true,
+                8,
+                132,
+                new String[]{"potions", "potion", "effects", "status", "buffs", "beacon", "ambient", "timers", "blink"},
+                new String[]{"Display Mode", "Hide Vanilla Icons", "Hide Ambient / Beacon", "Blink Threshold", "Reversed Text", "Hide Background", "Hide in F3"}
         );
         register(
                 HUD_COMBAT_STATUS,
                 "Combat Status",
-                "Displays worn armor durability and active potion timers.",
+                "Combined compact armor durability and active potion timer box.",
                 Category.PVP,
                 true,
                 false,
-                8,
-                44
+                148,
+                42,
+                new String[]{"combat", "armor", "armour", "durability", "potions", "effects", "status"},
+                new String[]{}
         );
         register(
                 KEYSTROKES,
@@ -86,7 +119,9 @@ public final class ModuleRegistry {
                 true,
                 false,
                 8,
-                88
+                210,
+                new String[]{"cps", "wasd", "keys", "clicks", "mouse", "rainbow", "chroma", "rgb"},
+                new String[]{"Use Arrow Symbols", "Show Spacebar", "Show Sneak Key", "Show Mouse Buttons", "Show CPS", "Fade Delay", "Color Mode", "Hide Background"}
         );
         register(
                 TOGGLE_SPRINT,
@@ -96,7 +131,9 @@ public final class ModuleRegistry {
                 false,
                 true,
                 0,
-                0
+                0,
+                new String[]{"sprint", "sneak", "crouch", "toggle"},
+                new String[]{"Toggle Sneak"}
         );
         register(
                 ZOOM,
@@ -106,7 +143,9 @@ public final class ModuleRegistry {
                 false,
                 true,
                 0,
-                0
+                0,
+                new String[]{"optifine", "fov", "spyglass"},
+                new String[]{"Smooth Zoom", "Zoom Factor"}
         );
         register(
                 FULLBRIGHT,
@@ -116,7 +155,9 @@ public final class ModuleRegistry {
                 false,
                 true,
                 0,
-                0
+                0,
+                new String[]{"gamma", "brightness", "light", "night"},
+                new String[]{}
         );
         register(
                 CUSTOM_CROSSHAIR,
@@ -126,7 +167,9 @@ public final class ModuleRegistry {
                 false,
                 false,
                 0,
-                0
+                0,
+                new String[]{"aim", "reticle", "dot", "cross"},
+                new String[]{"Shape", "Gap", "Thickness", "Color"}
         );
         register(
                 SNAPLOOK,
@@ -136,7 +179,9 @@ public final class ModuleRegistry {
                 false,
                 true,
                 0,
-                0
+                0,
+                new String[]{"freelook", "perspective", "camera", "f5"},
+                new String[]{"Hold Keybind"}
         );
         register(
                 NICK_HIDER,
@@ -146,7 +191,9 @@ public final class ModuleRegistry {
                 false,
                 false,
                 0,
-                0
+                0,
+                new String[]{"nick", "alias", "name", "stream", "streamer"},
+                new String[]{"Display Alias"}
         );
         register(
                 PVP_VISUALS,
@@ -156,7 +203,9 @@ public final class ModuleRegistry {
                 false,
                 true,
                 0,
-                0
+                0,
+                new String[]{"fire", "low fire", "lowfire", "shake", "hurt", "hurtcam", "hurt cam", "camera", "pvp", "uhc"},
+                new String[]{"Low Fire", "Reduced Hurt Cam"}
         );
         register(
                 TOTEM_COUNTER,
@@ -165,8 +214,10 @@ public final class ModuleRegistry {
                 Category.PVP,
                 true,
                 false,
-                8,
-                156
+                148,
+                110,
+                new String[]{"totem", "totems", "undying", "pop", "crystal", "uhc", "pvp"},
+                new String[]{"Pop Alert"}
         );
         register(
                 SCREEN_CLARITY,
@@ -176,7 +227,9 @@ public final class ModuleRegistry {
                 false,
                 true,
                 0,
-                0
+                0,
+                new String[]{"pumpkin", "blur", "vignette", "overlay", "clarity", "clean"},
+                new String[]{"No Pumpkin Blur", "No Vignette"}
         );
         register(
                 TIME_CHANGER,
@@ -186,7 +239,45 @@ public final class ModuleRegistry {
                 false,
                 false,
                 0,
-                0
+                0,
+                new String[]{"time", "weather", "day", "noon", "sunset", "midnight", "night", "clear", "rain"},
+                new String[]{"Time Preset", "Weather Override"}
+        );
+        register(
+                CHAT_QOL,
+                "Chat QoL",
+                "Timestamps, duplicate stacking, Ctrl+Click copy, and 4096-line history.",
+                Category.QOL,
+                false,
+                true,
+                0,
+                0,
+                new String[]{"chat", "timestamp", "timestamps", "time", "duplicate", "stack", "spam", "copy", "clipboard", "history"},
+                new String[]{"Timestamps", "Timestamp Format", "Stack Duplicates", "Ctrl+Click Copy", "Extended History"}
+        );
+        register(
+                SCROLLABLE_TOOLTIPS,
+                "Scrollable Tooltips",
+                "Scroll tall tooltips vertically, Shift+Scroll horizontally, and keep titles visible.",
+                Category.QOL,
+                false,
+                true,
+                0,
+                0,
+                new String[]{"tooltip", "tooltips", "scroll", "scrollable", "item", "lore", "pan", "top"},
+                new String[]{"Prioritize Top"}
+        );
+        register(
+                UNFOCUSED_LIMITER,
+                "Unfocused Limiter",
+                "Caps render FPS and lowers or mutes audio when the game window is unfocused.",
+                Category.QOL,
+                false,
+                true,
+                0,
+                0,
+                new String[]{"unfocused", "background", "fps", "limit", "limiter", "minimized", "mute", "audio", "volume", "alt-tab"},
+                new String[]{"Unfocused FPS", "Minimized FPS", "Mute When Unfocused", "Unfocused Volume"}
         );
     }
 
@@ -198,10 +289,12 @@ public final class ModuleRegistry {
             boolean hudElement,
             boolean defaultEnabled,
             int defaultX,
-            int defaultY
+            int defaultY,
+            String[] searchAliases,
+            String[] optionLabels
     ) {
         ProfileConfig.ModuleState state = config.getOrCreate(id, defaultEnabled, defaultX, defaultY);
-        modules.put(id, new DeostoneModule(id, name, description, category, hudElement, state));
+        modules.put(id, new DeostoneModule(id, name, description, category, hudElement, state, searchAliases, optionLabels));
     }
 
     public ProfileConfig config() {

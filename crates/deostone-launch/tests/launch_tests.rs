@@ -17,7 +17,8 @@ use deostone_launch::{
     DeostoneConfig, ExportCandidateFile, FASTUTIL_COORD, FabricLoaderListing, FabricLoaderVersion,
     GraphicsApiOverride, InstallProfileJson, InstalledMod, InstanceMetadata, JvmFlagCache,
     LaunchProfileKind, LaunchSpec, LaunchTimings, LoaderOverlay, MODERN_FABRIC_PERF_MODS,
-    MODERN_NEOFORGE_PERF_MODS, MODRINTH_SEARCH_FACETS, MODRINTH_USER_AGENT, ModLoader, ModSelection, ModrinthFile,
+    MODERN_NEOFORGE_PERF_MODS, MODRINTH_SEARCH_FACETS, MODRINTH_USER_AGENT, ModLoader, ModOrigin,
+    ModSelection, ModrinthFile,
     ModrinthVersion, MrpackEnv, MrpackFile, MrpackIndex, OrnitheLoaderListing,
     OrnitheLoaderVersion, OverlayLibrary, PERFORMANCE_MOD_SLUGS, PORTABLE_DATA_DIR,
     PORTABLE_MARKER_FILE, ProbeCache, adoptium_temurin_url, available_loaders_for_version,
@@ -405,6 +406,7 @@ fn modrinth_version_filtering_picks_latest_1_8_9_ornithe_release_primary_jar() {
         // Wrong loader
         ModrinthVersion {
             id: "v_fabric".to_string(),
+            project_id: String::new(),
             version_number: "2.0.0".to_string(),
             version_type: "release".to_string(),
             game_versions: vec!["1.8.9".to_string()],
@@ -419,6 +421,7 @@ fn modrinth_version_filtering_picks_latest_1_8_9_ornithe_release_primary_jar() {
         // Wrong game version
         ModrinthVersion {
             id: "v_112".to_string(),
+            project_id: String::new(),
             version_number: "1.5.0".to_string(),
             version_type: "release".to_string(),
             game_versions: vec!["1.12.2".to_string()],
@@ -433,6 +436,7 @@ fn modrinth_version_filtering_picks_latest_1_8_9_ornithe_release_primary_jar() {
         // Matching beta (skipped because a release exists)
         ModrinthVersion {
             id: "v_beta".to_string(),
+            project_id: String::new(),
             version_number: "1.2.0-beta".to_string(),
             version_type: "beta".to_string(),
             game_versions: vec!["1.8.9".to_string()],
@@ -447,6 +451,7 @@ fn modrinth_version_filtering_picks_latest_1_8_9_ornithe_release_primary_jar() {
         // Matching release with non-primary sources jar first and primary jar second
         ModrinthVersion {
             id: "v_rel".to_string(),
+            project_id: String::new(),
             version_number: "1.1.0".to_string(),
             version_type: "release".to_string(),
             game_versions: vec!["1.8.9".to_string(), "1.8.8".to_string()],
@@ -545,6 +550,11 @@ fn ornithe_v3_urls_and_performance_mod_stack() {
         rescue_reason: None,
         auto_copy_screenshots: true,
         enable_sandbox: true,
+        enable_gamemode: true,
+        force_x11: false,
+        mc_version: "1.8.9".to_string(),
+        sync_opt_out: false,
+        shared_pools: Default::default(),
         timings: LaunchTimings::default(),
     };
 
@@ -669,9 +679,15 @@ fn config_json_round_trip() {
         enable_spark: true,
         auto_copy_screenshots: false,
         enable_sandbox: false,
+        enable_vram_guard: true,
+        enable_gamemode: true,
+        ui_scale: 1.25,
+        settings_sync: Default::default(),
+        shared_pools: Default::default(),
         selected_instance_id: Some("1.21.11-survival".to_string()),
         msa_client_id: None,
         update_repo: None,
+        curseforge_api_key: None,
     };
     save_config(&layout, &custom).unwrap();
     assert_eq!(load_config(&layout), custom);
@@ -1058,6 +1074,14 @@ fn modrinth_batch_update_response_parsing() {
             sha1: "1111111111111111111111111111111111111111".to_string(),
             enabled: true,
             is_core: false,
+            project_id: None,
+            version_id: None,
+            version_number: None,
+            version_type: None,
+            sha256: None,
+            sha512: None,
+            origin: ModOrigin::Personal,
+            side: deostone_launch::ModSide::Unknown,
         },
         InstalledMod {
             path: PathBuf::from("mods/latest-mod-2.0.jar"),
@@ -1066,6 +1090,14 @@ fn modrinth_batch_update_response_parsing() {
             sha1: "2222222222222222222222222222222222222222".to_string(),
             enabled: true,
             is_core: false,
+            project_id: None,
+            version_id: None,
+            version_number: None,
+            version_type: None,
+            sha256: None,
+            sha512: None,
+            origin: ModOrigin::Personal,
+            side: deostone_launch::ModSide::Unknown,
         },
     ];
 
@@ -1258,6 +1290,11 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
         rescue_reason: None,
         auto_copy_screenshots: true,
         enable_sandbox: true,
+        enable_gamemode: true,
+        force_x11: false,
+        mc_version: "1.8.9".to_string(),
+        sync_opt_out: false,
+        shared_pools: Default::default(),
         timings: LaunchTimings::default(),
     };
     let full_args = spec
@@ -1644,6 +1681,20 @@ fn mrpack_export_plan_emits_manifest_and_unmatched_overrides() {
         playtime_secs: 0,
         locked_mods: Vec::new(),
         update_channel: deostone_launch::UpdateChannel::Release,
+        bundle_deostone_client: true,
+        compact_object_headers: true,
+        force_x11: false,
+        hardware_tuned: false,
+        sync_opt_out: false,
+        use_shared_pools: true,
+        heap_override_mb: None,
+        auto_backup_worlds: false,
+        max_backups_per_world: deostone_launch::DEFAULT_MAX_BACKUPS_PER_WORLD,
+        max_backup_bytes: deostone_launch::DEFAULT_MAX_BACKUP_BYTES,
+        skin_id: None,
+        cape_id: None,
+        remote_pack_url: None,
+        last_synced_pack_version: None,
         created_at: "2026-01-01T00:00:00Z".to_string(),
     };
 
@@ -1672,6 +1723,7 @@ fn mrpack_export_plan_emits_manifest_and_unmatched_overrides() {
         matched_sha512,
         ModrinthVersion {
             id: "ver1".to_string(),
+            project_id: "AANobbMI".to_string(),
             version_number: "0.9.0".to_string(),
             version_type: "release".to_string(),
             game_versions: vec!["26.3".to_string()],
@@ -2235,6 +2287,14 @@ fn iris_dependency_check_and_26_3_opengl_pin() {
         sha1: "abc".to_string(),
         enabled: true,
         is_core: false,
+        project_id: None,
+        version_id: None,
+        version_number: None,
+        version_type: None,
+        sha256: None,
+        sha512: None,
+        origin: ModOrigin::Personal,
+        side: deostone_launch::ModSide::ClientOnly,
     }];
     assert!(!has_iris_installed(&without_iris));
 
@@ -2245,6 +2305,14 @@ fn iris_dependency_check_and_26_3_opengl_pin() {
         sha1: "def".to_string(),
         enabled: true,
         is_core: false,
+        project_id: None,
+        version_id: None,
+        version_number: None,
+        version_type: None,
+        sha256: None,
+        sha512: None,
+        origin: ModOrigin::Personal,
+        side: deostone_launch::ModSide::ClientOnly,
     }];
     assert!(has_iris_installed(&with_iris));
 
@@ -2263,6 +2331,7 @@ fn iris_dependency_check_and_26_3_opengl_pin() {
 
     let shader_versions = vec![ModrinthVersion {
         id: "sh1".to_string(),
+        project_id: String::new(),
         version_number: "5.4".to_string(),
         version_type: "release".to_string(),
         game_versions: vec!["26.3".to_string()],
@@ -2471,6 +2540,11 @@ fn msa_vs_offline_launch_args_and_debug_redaction() {
         rescue_reason: None,
         auto_copy_screenshots: true,
         enable_sandbox: true,
+        enable_gamemode: true,
+        force_x11: false,
+        mc_version: "1.8.9".to_string(),
+        sync_opt_out: false,
+        shared_pools: Default::default(),
         timings: LaunchTimings::default(),
     };
     let spec_debug = format!("{spec:?}");
@@ -2610,11 +2684,21 @@ fn quick_play_server_formats_args_for_1_8_9_and_26_3() {
     );
     assert_eq!(
         build_quick_play_args("26.3", Some("mc.hypixel.net")),
-        vec!["--quickPlayMultiplayer", "mc.hypixel.net"]
+        vec![
+            "--quickPlayMultiplayer",
+            "mc.hypixel.net",
+            "--quickPlayPath",
+            "quickPlay/log.json"
+        ]
     );
     assert_eq!(
         build_quick_play_args("1.21.11", Some("play.example.org:25566")),
-        vec!["--quickPlayMultiplayer", "play.example.org:25566"]
+        vec![
+            "--quickPlayMultiplayer",
+            "play.example.org:25566",
+            "--quickPlayPath",
+            "quickPlay/log.json"
+        ]
     );
     assert!(build_quick_play_args("1.8.9", Some("   ")).is_empty());
     assert!(build_quick_play_args("26.3", None).is_empty());
@@ -2805,6 +2889,14 @@ fn update_channel_filtering_and_locked_mods_skipping() {
             sha1: "1111111111111111111111111111111111111111".to_string(),
             enabled: true,
             is_core: false,
+            project_id: None,
+            version_id: None,
+            version_number: None,
+            version_type: None,
+            sha256: None,
+            sha512: None,
+            origin: ModOrigin::Personal,
+            side: deostone_launch::ModSide::Unknown,
         },
         InstalledMod {
             filename: "lithium-1.0.jar".to_string(),
@@ -2813,6 +2905,14 @@ fn update_channel_filtering_and_locked_mods_skipping() {
             sha1: "2222222222222222222222222222222222222222".to_string(),
             enabled: true,
             is_core: false,
+            project_id: None,
+            version_id: None,
+            version_number: None,
+            version_type: None,
+            sha256: None,
+            sha512: None,
+            origin: ModOrigin::Personal,
+            side: deostone_launch::ModSide::Unknown,
         },
         InstalledMod {
             filename: "iris-1.0.jar.disabled".to_string(),
@@ -2821,6 +2921,14 @@ fn update_channel_filtering_and_locked_mods_skipping() {
             sha1: "3333333333333333333333333333333333333333".to_string(),
             enabled: false,
             is_core: false,
+            project_id: None,
+            version_id: None,
+            version_number: None,
+            version_type: None,
+            sha256: None,
+            sha512: None,
+            origin: ModOrigin::Personal,
+            side: deostone_launch::ModSide::Unknown,
         },
     ];
 
@@ -3218,6 +3326,806 @@ fn mrpack_three_way_diff_update_preserves_edited_configs_and_manual_mods() {
         fs::read_to_string(inst_dir.join("config").join("edited.json")).unwrap(),
         "{\"user_setting\":false,\"v\":2}\n"
     );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dynamic_quick_pick_versions_and_legacy_loader_guards() {
+    use deostone_launch::manifest::{LatestVersions, ManifestVersionEntry, VersionManifestV2};
+    use deostone_launch::{
+        FALLBACK_QUICK_PICK_VERSIONS, build_quick_pick_versions, load_cached_quick_pick_versions,
+        recommended_loader_for_version,
+    };
+
+    let root = temp_test_dir("deostone_quick_pick");
+    let layout = DataLayout { root: root.clone() };
+
+    // Offline fallback when no cached manifest exists.
+    assert_eq!(
+        load_cached_quick_pick_versions(&layout),
+        FALLBACK_QUICK_PICK_VERSIONS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect::<Vec<_>>()
+    );
+
+    // Dynamic manifest with 26.5 -> ["26.5", "26.4", "1.21.11", "1.8.9"].
+    let make_entry = |id: &str, kind: &str| ManifestVersionEntry {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        url: format!("https://example.invalid/{id}.json"),
+        sha1: Some("0000000000000000000000000000000000000000".to_string()),
+    };
+    let manifest_26_5 = VersionManifestV2 {
+        latest: LatestVersions {
+            release: "26.5".to_string(),
+            snapshot: "26.5-rc1".to_string(),
+        },
+        versions: vec![
+            make_entry("26.5", "release"),
+            make_entry("26.4", "release"),
+            make_entry("1.21.11", "release"),
+            make_entry("1.8.9", "release"),
+        ],
+    };
+    assert_eq!(
+        build_quick_pick_versions(&manifest_26_5),
+        vec!["26.5", "26.4", "1.21.11", "1.8.9"]
+    );
+    let cache_path = layout.version_manifest_cache_path();
+    fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+    fs::write(&cache_path, serde_json::to_vec(&manifest_26_5).unwrap()).unwrap();
+    assert_eq!(
+        load_cached_quick_pick_versions(&layout),
+        vec!["26.5", "26.4", "1.21.11", "1.8.9"]
+    );
+    let _ = fs::remove_dir_all(&root);
+
+    // Loader compatibility guards:
+    // - 1.8.9 exposes Ornithe/Forge/Vanilla and recommends Ornithe.
+    let loaders_189 = available_loaders_for_version("1.8.9");
+    assert!(loaders_189.contains(&ModLoader::Ornithe));
+    assert!(!loaders_189.contains(&ModLoader::Fabric));
+    assert!(!loaders_189.contains(&ModLoader::NeoForge));
+    assert!(!loaders_189.contains(&ModLoader::Quilt));
+    assert_eq!(recommended_loader_for_version("1.8.9"), ModLoader::Ornithe);
+
+    // - Arbitrary legacy <1.14 versions like 1.12.2/1.7.10 disable Fabric/NeoForge/Quilt/Ornithe
+    //   and cleanly recommend Vanilla.
+    for legacy in ["1.12.2", "1.7.10", "1.13.2"] {
+        let loaders = available_loaders_for_version(legacy);
+        assert!(!loaders.contains(&ModLoader::Ornithe));
+        assert!(!loaders.contains(&ModLoader::Fabric));
+        assert!(!loaders.contains(&ModLoader::NeoForge));
+        assert!(!loaders.contains(&ModLoader::Quilt));
+        assert!(loaders.contains(&ModLoader::Vanilla));
+        assert_eq!(recommended_loader_for_version(legacy), ModLoader::Vanilla);
+    }
+
+    // Modern >=1.20 hides Ornithe and keeps Fabric/NeoForge/Quilt/Vanilla.
+    for modern in ["1.21.11", "26.4"] {
+        let loaders = available_loaders_for_version(modern);
+        assert!(!loaders.contains(&ModLoader::Ornithe));
+        assert!(loaders.contains(&ModLoader::Fabric));
+        assert!(loaders.contains(&ModLoader::NeoForge));
+        assert!(loaders.contains(&ModLoader::Quilt));
+        assert!(loaders.contains(&ModLoader::Vanilla));
+        assert_eq!(recommended_loader_for_version(modern), ModLoader::Fabric);
+    }
+}
+
+#[test]
+fn tiered_vram_guard_clamps_2gb_4gb_6gb_and_skips_8gb() {
+    use deostone_launch::{
+        GraphicsApiOverride, merge_instance_options_full, read_options_kv, resolve_vram_guard_clamp,
+    };
+    use deostone_probe::{
+        DisplaySession, GpuInfo, GpuVendor, GraphicsBackend, HardwareProfile, MinecraftOptions,
+        TargetOs,
+    };
+
+    let make_hw_vram = |vram_mb: u64| {
+        let gpu = GpuInfo {
+            name: format!("Test GPU {vram_mb}MB"),
+            vendor: GpuVendor::Nvidia,
+            vendor_id: 0x10DE,
+            device_id: 0x1234,
+            dedicated_vram_mb: vram_mb,
+            is_igpu_uma: false,
+            is_intel_arc: false,
+            is_apple_silicon: false,
+        };
+        HardwareProfile {
+            os: TargetOs::Windows,
+            display_session: DisplaySession::Windows,
+            cpu_brand: "Test CPU".to_string(),
+            physical_cores: 6,
+            logical_threads: 12,
+            usable_ram_mb: 16384,
+            gpus: vec![gpu.clone()],
+            primary_gpu: Some(gpu),
+        }
+    };
+
+    let root = temp_test_dir("deostone_tiered_vram");
+    fs::create_dir_all(&root).unwrap();
+    let mut base_options_txt = BTreeMap::new();
+    base_options_txt.insert("renderDistance".to_string(), "16".to_string());
+    base_options_txt.insert("simulationDistance".to_string(), "12".to_string());
+    base_options_txt.insert("mipmapLevels".to_string(), "4".to_string());
+    let base_opts = MinecraftOptions {
+        options_txt: base_options_txt,
+        optionsof_txt: BTreeMap::new(),
+    };
+
+    // 2 GB GPU -> 8/6/1
+    let hw_2gb = make_hw_vram(2048);
+    merge_instance_options_full(
+        &root,
+        &base_opts,
+        &hw_2gb,
+        "26.4",
+        false,
+        GraphicsApiOverride::Vulkan,
+        Some(true),
+        true,
+    )
+    .unwrap();
+    let kv2 = read_options_kv(&root);
+    assert_eq!(kv2.get("renderDistance").map(String::as_str), Some("8"));
+    assert_eq!(kv2.get("simulationDistance").map(String::as_str), Some("6"));
+    assert_eq!(kv2.get("mipmapLevels").map(String::as_str), Some("1"));
+
+    // 4 GB GPU -> 10/6/2 (fresh options.txt so 2 GB clamp doesn't carry over)
+    let _ = fs::remove_file(root.join("options.txt"));
+    let hw_4gb = make_hw_vram(4096);
+    merge_instance_options_full(
+        &root,
+        &base_opts,
+        &hw_4gb,
+        "26.4",
+        false,
+        GraphicsApiOverride::Vulkan,
+        Some(true),
+        true,
+    )
+    .unwrap();
+    let kv4 = read_options_kv(&root);
+    assert_eq!(kv4.get("renderDistance").map(String::as_str), Some("10"));
+    assert_eq!(kv4.get("simulationDistance").map(String::as_str), Some("6"));
+    assert_eq!(kv4.get("mipmapLevels").map(String::as_str), Some("2"));
+
+    // 6 GB GPU without shaders: no clamp.
+    let hw_6gb = make_hw_vram(6144);
+    assert!(
+        resolve_vram_guard_clamp(&hw_6gb, "26.4", Some(GraphicsBackend::Vulkan), &root, true)
+            .is_none()
+    );
+
+    // 8 GB GPU: never clamps even with shaders.
+    let hw_8gb = make_hw_vram(8192);
+    fs::create_dir_all(root.join("shaderpacks")).unwrap();
+    fs::write(root.join("shaderpacks").join("Complementary.zip"), b"zip").unwrap();
+    assert!(
+        resolve_vram_guard_clamp(&hw_8gb, "26.4", Some(GraphicsBackend::Vulkan), &root, true)
+            .is_none()
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn smart_modrinth_resolver_channel_ranking_manifest_and_conflicts() {
+    use deostone_launch::{
+        ModManifest, ModManifestEntry, ModrinthDependency, UpdateChannel,
+        build_modrinth_project_versions_url, delete_mod, find_incompatible_installed_mod,
+        load_mod_manifest, mod_manifest_key, save_mod_manifest, scan_installed_mods,
+        select_latest_modrinth_version, select_latest_modrinth_version_with_channel, sha256_hex,
+    };
+
+    let make_ver = |id: &str, vtype: &str, fname: &str| ModrinthVersion {
+        id: id.to_string(),
+        project_id: "proj-sodium".to_string(),
+        version_number: id.to_string(),
+        version_type: vtype.to_string(),
+        game_versions: vec!["26.4".to_string()],
+        loaders: vec!["fabric".to_string()],
+        files: vec![ModrinthFile {
+            hashes: BTreeMap::new(),
+            url: format!("https://cdn.modrinth.com/{fname}"),
+            filename: fname.to_string(),
+            primary: true,
+        }],
+    };
+
+    // 1. Release channel prefers release -> beta -> alpha (even when alpha appears first).
+    let alpha_beta_only = vec![
+        make_ver("1.2.0-alpha.1", "alpha", "mod-alpha.jar"),
+        make_ver("1.1.0-beta.2", "beta", "mod-beta.jar"),
+    ];
+    let (chosen_rel_fallback, _) =
+        select_latest_modrinth_version(&alpha_beta_only, "26.4", "fabric").unwrap();
+    assert_eq!(chosen_rel_fallback.id, "1.1.0-beta.2");
+    assert_eq!(chosen_rel_fallback.version_type, "beta");
+
+    // Alpha channel picks newest alpha immediately.
+    let (chosen_alpha, _) = select_latest_modrinth_version_with_channel(
+        &alpha_beta_only,
+        "26.4",
+        "fabric",
+        UpdateChannel::Alpha,
+    )
+    .unwrap();
+    assert_eq!(chosen_alpha.id, "1.2.0-alpha.1");
+    assert_eq!(chosen_alpha.version_type, "alpha");
+
+    // Beta channel picks newest beta when beta is newer than release.
+    let beta_and_rel = vec![
+        make_ver("2.0.0-alpha.1", "alpha", "mod-2-alpha.jar"),
+        make_ver("1.9.0-beta.1", "beta", "mod-19-beta.jar"),
+        make_ver("1.8.0", "release", "mod-18.jar"),
+    ];
+    let (chosen_rel, _) = select_latest_modrinth_version_with_channel(
+        &beta_and_rel,
+        "26.4",
+        "fabric",
+        UpdateChannel::Release,
+    )
+    .unwrap();
+    assert_eq!(chosen_rel.id, "1.8.0");
+    let (chosen_beta, _) = select_latest_modrinth_version_with_channel(
+        &beta_and_rel,
+        "26.4",
+        "fabric",
+        UpdateChannel::Beta,
+    )
+    .unwrap();
+    assert_eq!(chosen_beta.id, "1.9.0-beta.1");
+
+    // 2. Query URL includes exact game_versions & loaders parameters.
+    let url = build_modrinth_project_versions_url("sodium", "26.4", &["fabric"]);
+    assert!(url.contains("/project/sodium/version"));
+    assert!(url.contains("game_versions="));
+    assert!(url.contains("loaders="));
+
+    // 3. Mod manifest persistence, scan metadata hydration, conflict detection, and delete cleanup.
+    let root = temp_test_dir("deostone_mod_manifest");
+    let mods_dir = root.join("mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+    let jar_path = mods_dir.join("sodium-0.9.0-beta.1.jar");
+    let payload = b"fake-sodium-jar-bytes";
+    fs::write(&jar_path, payload).unwrap();
+
+    let mut manifest = ModManifest::default();
+    manifest.entries.insert(
+        mod_manifest_key("sodium-0.9.0-beta.1.jar"),
+        ModManifestEntry {
+            filename: "sodium-0.9.0-beta.1.jar".to_string(),
+            project_id: "AANobbMI".to_string(),
+            slug: Some("sodium".to_string()),
+            version_id: "ver-beta-1".to_string(),
+            version_number: "0.9.0-beta.1".to_string(),
+            version_type: "beta".to_string(),
+            sha512: Some("deadbeef".to_string()),
+            sha256: sha256_hex(payload),
+            sha1: None,
+            source: Some("modrinth".to_string()),
+            curseforge_mod_id: None,
+            curseforge_file_id: None,
+            origin: None,
+            download_url: None,
+            client_side: None,
+            server_side: None,
+        },
+    );
+    save_mod_manifest(&mods_dir, &manifest).unwrap();
+
+    let scanned = scan_installed_mods(&mods_dir).unwrap();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].project_id.as_deref(), Some("AANobbMI"));
+    assert_eq!(scanned[0].version_type.as_deref(), Some("beta"));
+    assert_eq!(scanned[0].sha256.as_deref(), Some(sha256_hex(payload).as_str()));
+
+    // Conflict check catches incompatible Modrinth project ID.
+    let deps = vec![ModrinthDependency {
+        version_id: None,
+        project_id: Some("AANobbMI".to_string()),
+        dependency_type: "incompatible".to_string(),
+    }];
+    let conflict = find_incompatible_installed_mod(&deps, &load_mod_manifest(&mods_dir));
+    assert_eq!(
+        conflict,
+        Some(("AANobbMI".to_string(), "sodium-0.9.0-beta.1.jar".to_string()))
+    );
+
+    // Deleting the mod cleans its manifest entry.
+    delete_mod(&jar_path).unwrap();
+    assert!(load_mod_manifest(&mods_dir).entries.is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn deostone_client_compatibility_rules_are_strict() {
+    use deostone_launch::{
+        DeostoneClientFlavor, deostone_client_flavor_for, supports_bundled_deostone_client,
+    };
+
+    // Supported combos
+    assert_eq!(
+        deostone_client_flavor_for("1.8.9", ModLoader::Ornithe),
+        Some(DeostoneClientFlavor::Legacy189)
+    );
+    assert_eq!(
+        deostone_client_flavor_for("26.4", ModLoader::Fabric),
+        Some(DeostoneClientFlavor::Modern264)
+    );
+    assert_eq!(
+        deostone_client_flavor_for("26.4.1", ModLoader::Fabric),
+        Some(DeostoneClientFlavor::Modern264)
+    );
+    assert_eq!(
+        deostone_client_flavor_for("27.0", ModLoader::Fabric),
+        Some(DeostoneClientFlavor::Modern264)
+    );
+
+    // Unsupported versions/loaders must NEVER inject a Deostone client JAR
+    for (ver, loader) in [
+        ("1.12.2", ModLoader::Forge),
+        ("1.12.2", ModLoader::Vanilla),
+        ("1.20.1", ModLoader::Fabric),
+        ("1.21.11", ModLoader::Fabric),
+        ("26.2", ModLoader::Fabric),
+        ("26.3", ModLoader::Fabric),
+        ("26.3.1", ModLoader::Fabric),
+        ("1.8.9", ModLoader::Vanilla),
+        ("1.8.9", ModLoader::Forge),
+        ("26.3", ModLoader::Vanilla),
+        ("26.3", ModLoader::NeoForge),
+        ("26.3", ModLoader::Quilt),
+        ("26.4", ModLoader::NeoForge),
+        ("26.4", ModLoader::Quilt),
+    ] {
+        assert_eq!(
+            deostone_client_flavor_for(ver, loader),
+            None,
+            "expected None for ({ver}, {loader:?})"
+        );
+        assert!(!supports_bundled_deostone_client(ver, loader));
+    }
+}
+
+#[test]
+fn bundled_deostone_client_discovery_order_sha256_sync_and_opt_out() {
+    use deostone_launch::{
+        create_instance, load_instance, load_mod_manifest, mod_manifest_key,
+        scan_instance_mods_integrity, set_instance_bundle_deostone_client_in_layout, sha256_hex,
+        sync_bundled_deostone_client_with_search_dirs,
+    };
+
+    let root = temp_test_dir("m39_bundled_client_sync");
+    let layout = DataLayout::resolve(Some(root.join("data"))).unwrap();
+
+    // Create supported 26.4 Fabric instance (defaults to bundle_deostone_client = true)
+    let inst_264 = create_instance(
+        &layout,
+        "Modern 26.4",
+        "26.4",
+        ModLoader::Fabric,
+        LaunchProfileKind::Performance,
+    )
+    .unwrap();
+    assert!(inst_264.bundle_deostone_client);
+
+    // Create unsupported 26.3 Fabric instance (defaults to bundle_deostone_client = false)
+    let inst_263 = create_instance(
+        &layout,
+        "Modern 26.3",
+        "26.3",
+        ModLoader::Fabric,
+        LaunchProfileKind::Performance,
+    )
+    .unwrap();
+    assert!(!inst_263.bundle_deostone_client);
+
+    // Create unsupported 1.21.11 Fabric instance (defaults to bundle_deostone_client = false)
+    let inst_121 = create_instance(
+        &layout,
+        "Modern 1.21.11",
+        "1.21.11",
+        ModLoader::Fabric,
+        LaunchProfileKind::Performance,
+    )
+    .unwrap();
+    assert!(!inst_121.bundle_deostone_client);
+
+    // Legacy instance.json without bundle_deostone_client field defaults smartly by version+loader
+    let legacy_json = r#"{
+        "id": "legacy-264",
+        "name": "Legacy 26.4",
+        "mc_version": "26.4",
+        "loader": "Fabric",
+        "profile_preset": "performance",
+        "created_at": "2026-01-01T00:00:00Z"
+    }"#;
+    let parsed_legacy: InstanceMetadata = serde_json::from_str(legacy_json).unwrap();
+    assert!(parsed_legacy.bundle_deostone_client);
+
+    // Existing 26.3 instance with bundle_deostone_client: true from an earlier version coerces to false
+    let legacy_263_json = r#"{
+        "id": "legacy-263",
+        "name": "Legacy 26.3",
+        "mc_version": "26.3",
+        "loader": "Fabric",
+        "profile_preset": "performance",
+        "bundle_deostone_client": true,
+        "created_at": "2026-01-01T00:00:00Z"
+    }"#;
+    let parsed_legacy_263: InstanceMetadata = serde_json::from_str(legacy_263_json).unwrap();
+    assert!(!parsed_legacy_263.bundle_deostone_client);
+
+    let legacy_unsupported_json = r#"{
+        "id": "legacy-1201",
+        "name": "Legacy 1.20.1",
+        "mc_version": "1.20.1",
+        "loader": "Fabric",
+        "profile_preset": "performance",
+        "created_at": "2026-01-01T00:00:00Z"
+    }"#;
+    let parsed_unsupported: InstanceMetadata =
+        serde_json::from_str(legacy_unsupported_json).unwrap();
+    assert!(!parsed_unsupported.bundle_deostone_client);
+
+    // Priority order: packaged dir (tier 1) wins over dev dir (tier 2), ignoring -sources/-dev
+    let packaged_dir = root.join("bundled-mods");
+    let dev_dir = root.join("dev-libs");
+    fs::create_dir_all(&packaged_dir).unwrap();
+    fs::create_dir_all(&dev_dir).unwrap();
+
+    let packaged_bytes = b"packaged-modern-client-v1";
+    let dev_bytes = b"dev-modern-client-v2";
+    fs::write(
+        packaged_dir.join("deostone-client-modern-0.2.0-sources.jar"),
+        b"sources",
+    )
+    .unwrap();
+    fs::write(
+        packaged_dir.join("deostone-client-modern-0.2.0-dev.jar"),
+        b"dev",
+    )
+    .unwrap();
+    fs::write(
+        packaged_dir.join("deostone-client-modern-0.2.0.jar"),
+        packaged_bytes,
+    )
+    .unwrap();
+    fs::write(
+        dev_dir.join("deostone-client-modern-0.3.0.jar"),
+        dev_bytes,
+    )
+    .unwrap();
+
+    let instance_dir = layout.instance_dir(&inst_264.id);
+    let mods_dir = instance_dir.join("mods");
+    let search_dirs = vec![packaged_dir.clone(), dev_dir.clone()];
+
+    // First sync copies from packaged dir and records SHA-256 in .deostone-mod-manifest.json
+    let synced = sync_bundled_deostone_client_with_search_dirs(
+        &instance_dir,
+        "26.4",
+        ModLoader::Fabric,
+        true,
+        &search_dirs,
+    )
+    .unwrap()
+    .expect("should sync from packaged dir");
+    assert_eq!(
+        synced.file_name().and_then(|n| n.to_str()),
+        Some("deostone-client-modern-0.2.0.jar")
+    );
+    let manifest = load_mod_manifest(&mods_dir);
+    let entry = manifest
+        .entries
+        .get(&mod_manifest_key("deostone-client-modern-0.2.0.jar"))
+        .expect("manifest entry recorded");
+    assert_eq!(entry.sha256, sha256_hex(packaged_bytes));
+
+    // Pre-launch integrity check passes cleanly
+    scan_instance_mods_integrity(&instance_dir, &layout.root).unwrap();
+
+    // Updating packaged JAR content (different SHA-256) replaces stale JAR & updates manifest
+    let updated_bytes = b"packaged-modern-client-v1-rebuilt";
+    fs::write(
+        packaged_dir.join("deostone-client-modern-0.2.0.jar"),
+        updated_bytes,
+    )
+    .unwrap();
+    let resynced = sync_bundled_deostone_client_with_search_dirs(
+        &instance_dir,
+        "26.4",
+        ModLoader::Fabric,
+        true,
+        &search_dirs,
+    )
+    .unwrap()
+    .expect("should resync updated hash");
+    assert_eq!(fs::read(&resynced).unwrap(), updated_bytes);
+    let manifest_after = load_mod_manifest(&mods_dir);
+    assert_eq!(
+        manifest_after
+            .entries
+            .get(&mod_manifest_key("deostone-client-modern-0.2.0.jar"))
+            .unwrap()
+            .sha256,
+        sha256_hex(updated_bytes)
+    );
+
+    // Unsupported 26.3 Fabric instance with a stale +mc26.4 JAR does not block launch or re-inject
+    let inst_263_dir = layout.instance_dir(&inst_263.id);
+    let inst_263_mods = inst_263_dir.join("mods");
+    fs::create_dir_all(&inst_263_mods).unwrap();
+    let stale_264_jar = inst_263_mods.join("deostone-client-modern-0.1.0+mc26.4.jar");
+    fs::write(&stale_264_jar, b"stale-from-earlier-launch").unwrap();
+    assert!(
+        sync_bundled_deostone_client_with_search_dirs(
+            &inst_263_dir,
+            "26.3",
+            ModLoader::Fabric,
+            true,
+            &search_dirs,
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(!inst_263_mods.join("deostone-client-modern-0.2.0.jar").exists());
+    scan_instance_mods_integrity(&inst_263_dir, &layout.root).unwrap();
+
+    // Unsupported instance receives nothing even when search_dirs have JARs
+    let unsupported_dir = layout.instance_dir(&inst_121.id);
+    assert!(
+        sync_bundled_deostone_client_with_search_dirs(
+            &unsupported_dir,
+            "1.21.11",
+            ModLoader::Fabric,
+            true,
+            &search_dirs,
+        )
+        .unwrap()
+        .is_none()
+    );
+
+    // Missing source JAR logs warning and returns Ok(None) without crashing
+    let empty_dir = root.join("empty-search");
+    fs::create_dir_all(&empty_dir).unwrap();
+    assert!(
+        sync_bundled_deostone_client_with_search_dirs(
+            &instance_dir,
+            "26.4",
+            ModLoader::Fabric,
+            true,
+            &[empty_dir],
+        )
+        .unwrap()
+        .is_none()
+    );
+
+    // Toggling opt-out OFF removes managed JAR and cleans manifest entry
+    let saved = set_instance_bundle_deostone_client_in_layout(&layout, &inst_264.id, false)
+        .unwrap();
+    assert!(!saved);
+    assert!(!load_instance(&layout, &inst_264.id).unwrap().bundle_deostone_client);
+    assert!(!mods_dir.join("deostone-client-modern-0.2.0.jar").exists());
+    assert!(load_mod_manifest(&mods_dir).entries.is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fabric_api_presence_checks_manifest_and_filename() {
+    use deostone_launch::{
+        FABRIC_API_MODRINTH_ID, ModManifest, ModManifestEntry, is_fabric_api_present,
+        mod_manifest_key, save_mod_manifest, sha256_hex,
+    };
+
+    let root = temp_test_dir("m39_fabric_api_guard");
+    let mods_dir = root.join("mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+
+    assert!(!is_fabric_api_present(&mods_dir));
+
+    // Disabled fabric-api JAR does not count as active
+    fs::write(mods_dir.join("fabric-api-0.120.0.jar.disabled"), b"fapi").unwrap();
+    assert!(!is_fabric_api_present(&mods_dir));
+
+    // Active fabric-api filename counts
+    let fapi_jar = mods_dir.join("fabric-api-0.120.0+26.3.jar");
+    fs::write(&fapi_jar, b"fapi").unwrap();
+    assert!(is_fabric_api_present(&mods_dir));
+    fs::remove_file(&fapi_jar).unwrap();
+    assert!(!is_fabric_api_present(&mods_dir));
+
+    // Manifest project_id match with active file on disk counts even with custom filename
+    let custom_jar = mods_dir.join("custom-fapi.jar");
+    fs::write(&custom_jar, b"fapi-custom").unwrap();
+    let mut manifest = ModManifest::default();
+    manifest.entries.insert(
+        mod_manifest_key("custom-fapi.jar"),
+        ModManifestEntry {
+            filename: "custom-fapi.jar".to_string(),
+            project_id: FABRIC_API_MODRINTH_ID.to_string(),
+            slug: Some("fabric-api".to_string()),
+            version_id: "ver-1".to_string(),
+            version_number: "0.120.0".to_string(),
+            version_type: "release".to_string(),
+            sha512: None,
+            sha256: sha256_hex(b"fapi-custom"),
+            sha1: None,
+            source: Some("modrinth".to_string()),
+            curseforge_mod_id: None,
+            curseforge_file_id: None,
+            origin: None,
+            download_url: None,
+            client_side: None,
+            server_side: None,
+        },
+    );
+    save_mod_manifest(&mods_dir, &manifest).unwrap();
+    assert!(is_fabric_api_present(&mods_dir));
+
+    // If the file referenced by manifest is missing on disk, it is NOT considered present
+    fs::remove_file(&custom_jar).unwrap();
+    assert!(!is_fabric_api_present(&mods_dir));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn c2me_and_sodium_thread_budget_math_and_idempotent_mergers() {
+    use deostone_launch::{
+        apply_linux_launch_env, c2me_worker_threads, merge_c2me_toml_content,
+        merge_sodium_options_json, sodium_chunk_builder_threads, sodium_cpu_render_ahead_limit,
+        tune_instance_mod_configs, wrap_command_with_gamemode,
+    };
+
+    // Thread budget clamping math
+    assert_eq!(c2me_worker_threads(4), 2);
+    assert_eq!(c2me_worker_threads(8), 3);
+    assert_eq!(c2me_worker_threads(16), 6);
+    assert_eq!(c2me_worker_threads(32), 12);
+    assert_eq!(c2me_worker_threads(64), 12);
+
+    assert_eq!(sodium_chunk_builder_threads(2), 1);
+    assert_eq!(sodium_chunk_builder_threads(4), 1);
+    assert_eq!(sodium_chunk_builder_threads(8), 2);
+    assert_eq!(sodium_chunk_builder_threads(16), 4);
+    assert_eq!(sodium_chunk_builder_threads(32), 6);
+
+    let igpu = deostone_probe::GpuInfo {
+        name: "Intel Iris Xe".to_string(),
+        vendor: deostone_probe::GpuVendor::Intel,
+        vendor_id: deostone_probe::GpuVendor::PCI_INTEL,
+        device_id: 0x46A6,
+        dedicated_vram_mb: 128,
+        is_igpu_uma: true,
+        is_intel_arc: false,
+        is_apple_silicon: false,
+    };
+    let dgpu = deostone_probe::GpuInfo {
+        name: "NVIDIA GeForce RTX 4070".to_string(),
+        vendor: deostone_probe::GpuVendor::Nvidia,
+        vendor_id: deostone_probe::GpuVendor::PCI_NVIDIA,
+        device_id: 0x2786,
+        dedicated_vram_mb: 12288,
+        is_igpu_uma: false,
+        is_intel_arc: false,
+        is_apple_silicon: false,
+    };
+
+    let hw_low_4 = deostone_probe::HardwareProfile {
+        os: deostone_probe::TargetOs::Windows,
+        display_session: deostone_probe::DisplaySession::Windows,
+        cpu_brand: "Quad Core".to_string(),
+        physical_cores: 2,
+        logical_threads: 4,
+        usable_ram_mb: 8192,
+        gpus: vec![igpu.clone()],
+        primary_gpu: Some(igpu.clone()),
+    };
+    let hw_high_16 = deostone_probe::HardwareProfile {
+        os: deostone_probe::TargetOs::Linux,
+        display_session: deostone_probe::DisplaySession::Wayland,
+        cpu_brand: "16-Thread".to_string(),
+        physical_cores: 8,
+        logical_threads: 16,
+        usable_ram_mb: 32768,
+        gpus: vec![dgpu.clone()],
+        primary_gpu: Some(dgpu),
+    };
+    assert_eq!(sodium_cpu_render_ahead_limit(&hw_low_4), 3);
+    assert_eq!(sodium_cpu_render_ahead_limit(&hw_high_16), 2);
+
+    // C2ME TOML non-destructive idempotent merge
+    let existing_c2me = "# user comment\ncustomTopKey = 42\nglobalExecutorParallelism = 1\n\n[ioSystem]\nrecoverFromErrors = true\nasync = false\n\n[userSection]\nfoo = \"bar\"\n";
+    let merged_once = merge_c2me_toml_content(existing_c2me, 6);
+    assert!(merged_once.contains("# user comment"));
+    assert!(merged_once.contains("customTopKey = 42"));
+    assert!(merged_once.contains("globalExecutorParallelism = 6"));
+    assert!(merged_once.contains("recoverFromErrors = true"));
+    assert!(merged_once.contains("async = true"));
+    assert!(merged_once.contains("replaceImpl = true"));
+    assert!(merged_once.contains("gcFreeChunkSerializer = true"));
+    assert!(merged_once.contains("[threadedWorldGen]\nenabled = true"));
+    assert!(merged_once.contains("[userSection]\nfoo = \"bar\""));
+    assert!(!merged_once.contains("[asyncIO]"));
+    let merged_twice = merge_c2me_toml_content(&merged_once, 6);
+    assert_eq!(merged_once, merged_twice);
+
+    // When workers < 3, do not emit [threadedWorldGen] enabled = true
+    let merged_2 = merge_c2me_toml_content("", 2);
+    assert!(merged_2.contains("globalExecutorParallelism = 2"));
+    assert!(!merged_2.contains("[threadedWorldGen]"));
+    assert!(!merged_2.contains("[asyncIO]"));
+
+    // Sodium JSON non-destructive idempotent merge
+    let existing_sodium = r#"{"quality":{"weather_quality":"FAST"},"performance":{"chunk_builder_threads":1,"custom_flag":true},"advanced":{"enable_memory_tracing":false}}"#;
+    let sodium_once = merge_sodium_options_json(existing_sodium, &hw_high_16).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&sodium_once).unwrap();
+    assert_eq!(parsed["quality"]["weather_quality"], "FAST");
+    assert_eq!(parsed["performance"]["custom_flag"], true);
+    assert_eq!(parsed["performance"]["chunk_builder_threads"], 4);
+    assert_eq!(parsed["performance"]["always_defer_chunk_updates"], true);
+    assert_eq!(parsed["performance"]["use_block_face_culling"], true);
+    assert_eq!(parsed["performance"]["use_fog_occlusion"], true);
+    assert_eq!(parsed["performance"]["use_entity_culling"], true);
+    assert_eq!(parsed["performance"]["animate_only_visible_textures"], true);
+    assert_eq!(parsed["advanced"]["enable_memory_tracing"], false);
+    assert_eq!(parsed["advanced"]["cpu_render_ahead_limit"], 2);
+    let sodium_twice = merge_sodium_options_json(&sodium_once, &hw_high_16).unwrap();
+    assert_eq!(sodium_once, sodium_twice);
+
+    // End-to-end tune_instance_mod_configs: low-end L=4 warns & skips C2ME, tunes Sodium
+    let root = temp_test_dir("m40-mod-tune");
+    let mods_dir = root.join("mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+    fs::write(mods_dir.join("c2me-fabric-0.3.0.jar"), b"c2me").unwrap();
+    fs::write(mods_dir.join("sodium-fabric-0.6.0.jar"), b"sodium").unwrap();
+
+    let low_report = tune_instance_mod_configs(&root, &hw_low_4).unwrap();
+    assert!(!low_report.c2me_tuned);
+    assert!(low_report.c2me_warning.is_some());
+    assert!(!root.join("config").join("c2me.toml").exists());
+    assert!(low_report.sodium_tuned);
+    assert_eq!(low_report.sodium_threads, Some(1));
+    assert_eq!(low_report.sodium_render_ahead, Some(3));
+
+    // High-end L=16 tunes both C2ME and Sodium
+    let high_report = tune_instance_mod_configs(&root, &hw_high_16).unwrap();
+    assert!(high_report.c2me_tuned);
+    assert_eq!(high_report.c2me_workers, Some(6));
+    assert!(high_report.c2me_warning.is_none());
+    assert!(root.join("config").join("c2me.toml").is_file());
+    assert!(high_report.sodium_tuned);
+    assert_eq!(high_report.sodium_threads, Some(4));
+    assert_eq!(high_report.sodium_render_ahead, Some(2));
+
+    // Linux OS launch helpers
+    let mut env_default = BTreeMap::new();
+    apply_linux_launch_env(&mut env_default, false);
+    assert!(!env_default.contains_key("SDL_VIDEO_DRIVER"));
+    apply_linux_launch_env(&mut env_default, true);
+    assert_eq!(
+        env_default.get("SDL_VIDEO_DRIVER").map(String::as_str),
+        Some("x11")
+    );
+
+    let (gm_prog, gm_args) = wrap_command_with_gamemode(
+        Path::new("/usr/bin/gamemoderun"),
+        Path::new("/usr/bin/java"),
+        &["-Xmx6G".to_string(), "-version".to_string()],
+    );
+    assert_eq!(gm_prog, PathBuf::from("/usr/bin/gamemoderun"));
+    assert_eq!(gm_args, vec!["/usr/bin/java", "-Xmx6G", "-version"]);
 
     let _ = fs::remove_dir_all(&root);
 }

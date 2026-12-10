@@ -33,6 +33,7 @@ public final class HudEditorScreen extends Screen {
     private final List<HudElementWidget> hudWidgets = new ArrayList<>();
 
     private String draggingId = null;
+    private String selectedId = null;
     private Integer snapGuideX = null;
     private Integer snapGuideY = null;
 
@@ -66,6 +67,7 @@ public final class HudEditorScreen extends Screen {
         super.init();
         hudWidgets.clear();
         draggingId = null;
+        selectedId = null;
         snapGuideX = null;
         snapGuideY = null;
 
@@ -83,7 +85,7 @@ public final class HudEditorScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
         g.fill(0, 0, width, height, 0x6609090B);
 
         // Top bar fades slightly while dragging
@@ -98,7 +100,7 @@ public final class HudEditorScreen extends Screen {
                 Theme.withAlpha(Theme.CARD, chromeAlpha),
                 Theme.withAlpha(Theme.BORDER, chromeAlpha)
         );
-        String title = font.plainSubstrByWidth("HUD Editor  |  Drag boxes  |  ESC", Math.max(40, bar.w() - 16));
+        String title = font.plainSubstrByWidth("HUD Editor  |  Drag or Arrows  |  ESC", Math.max(40, bar.w() - 16));
         g.centeredText(
                 font,
                 title,
@@ -120,7 +122,16 @@ public final class HudEditorScreen extends Screen {
             g.centeredText(font, "No HUD modules enabled", width / 2, height / 2 - 4, Theme.TEXT_SECONDARY);
         }
 
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+        super.extractRenderState(g);
+    }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        boolean handled = super.mouseClicked(event, doubleClick);
+        if (!handled) {
+            selectedId = null;
+        }
+        return handled;
     }
 
     @Override
@@ -129,7 +140,41 @@ public final class HudEditorScreen extends Screen {
             onClose();
             return true;
         }
+        if (selectedId != null) {
+            int dx = 0;
+            int dy = 0;
+            if (event.key() == InputConstants.KEY_LEFT) {
+                dx = -1;
+            } else if (event.key() == InputConstants.KEY_RIGHT) {
+                dx = 1;
+            } else if (event.key() == InputConstants.KEY_UP) {
+                dy = -1;
+            } else if (event.key() == InputConstants.KEY_DOWN) {
+                dy = 1;
+            }
+            if (dx != 0 || dy != 0) {
+                nudgeSelected(dx, dy);
+                return true;
+            }
+        }
         return super.keyPressed(event);
+    }
+
+    private void nudgeSelected(int dx, int dy) {
+        for (HudElementWidget widget : hudWidgets) {
+            if (widget.mod.id().equals(selectedId)) {
+                int w = widget.getWidth();
+                int h = widget.getHeight();
+                int nextX = Math.max(2, Math.min(width - w - 2, widget.getX() + dx));
+                int nextY = Math.max(2, Math.min(height - h - 2, widget.getY() + dy));
+                widget.mod.state().hudX = nextX;
+                widget.mod.state().hudY = nextY;
+                widget.setX(nextX);
+                widget.setY(nextY);
+                registry.config().save();
+                return;
+            }
+        }
     }
 
     @Override
@@ -163,17 +208,20 @@ public final class HudEditorScreen extends Screen {
         }
 
         @Override
-        protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        protected void extractWidgetRenderState(GuiGraphicsExtractor g) {
             boolean isDragged = mod.id().equals(draggingId);
+            boolean isSelected = mod.id().equals(selectedId);
             float boxAlpha = (draggingId == null || isDragged) ? 1.0f : 0.45f;
             int x = getX();
             int y = getY();
-            int bw = getWidth();
-            int bh = getHeight();
 
             Minecraft mc = Minecraft.getInstance();
             if (ModuleRegistry.HUD_TELEMETRY.equals(mod.id())) {
                 hudRenderer.renderTelemetry(g, mc, x, y, boxAlpha, true);
+            } else if (ModuleRegistry.ARMOR_STATUS.equals(mod.id())) {
+                hudRenderer.renderArmorStatus(g, mc, x, y, boxAlpha, true);
+            } else if (ModuleRegistry.POTION_STATUS.equals(mod.id())) {
+                hudRenderer.renderPotionStatus(g, mc, x, y, boxAlpha, true);
             } else if (ModuleRegistry.HUD_COMBAT_STATUS.equals(mod.id())) {
                 hudRenderer.renderCombatStatus(g, mc, x, y, boxAlpha, true);
             } else if (ModuleRegistry.KEYSTROKES.equals(mod.id())) {
@@ -182,10 +230,19 @@ public final class HudEditorScreen extends Screen {
                 hudRenderer.renderTotemCounter(g, mc, x, y, boxAlpha, true);
             }
 
+            int bw = hudRenderer.widthFor(mod.id());
+            int bh = hudRenderer.heightFor(mod.id());
+            if (bw != getWidth()) {
+                setWidth(bw);
+            }
+            if (bh != getHeight()) {
+                setHeight(bh);
+            }
+
             int outline;
-            if (isDragged) {
+            if (isDragged || isSelected) {
                 outline = Theme.accent(registry.config());
-            } else if (isHoveredOrFocused()) {
+            } else if (isHovered() || isFocused()) {
                 outline = Theme.withAlpha(Theme.TEXT_PRIMARY, boxAlpha * 0.85f);
             } else {
                 outline = Theme.withAlpha(Theme.TEXT_SECONDARY, boxAlpha * 0.6f);
@@ -198,6 +255,7 @@ public final class HudEditorScreen extends Screen {
 
         @Override
         public void onClick(MouseButtonEvent event, boolean doubleClick) {
+            selectedId = mod.id();
             draggingId = mod.id();
             dragOffsetX = event.x() - getX();
             dragOffsetY = event.y() - getY();
@@ -275,12 +333,13 @@ public final class HudEditorScreen extends Screen {
         }
 
         @Override
-        protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        protected void extractContents(GuiGraphicsExtractor g) {
             int accent = Theme.accent(config);
-            int fill = isHoveredOrFocused() ? accent : Theme.withAlpha(accent, 0.33f);
+            boolean hovered = isHovered() || isFocused();
+            int fill = hovered ? accent : Theme.withAlpha(accent, 0.33f);
             Theme.drawBorderedRect(g, getX(), getY(), getWidth(), getHeight(), fill, accent);
             Font font = Minecraft.getInstance().font;
-            int textCol = isHoveredOrFocused() ? Theme.contrastText(accent) : Theme.TEXT_PRIMARY;
+            int textCol = hovered ? Theme.contrastText(accent) : Theme.TEXT_PRIMARY;
             g.centeredText(font, "Done", getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, textCol);
         }
 

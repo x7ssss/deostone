@@ -6,6 +6,13 @@ use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", test))]
 use uuid::Uuid;
 
+use crate::config::SharedPoolsConfig;
+use crate::error::Result;
+use crate::pools::{
+    PoolKind, instance_shader_overlay_upper, instance_shader_overlay_work, pool_kind_dir,
+    pool_screenshots_dir, validate_bwrap_pool_mount_paths,
+};
+
 /// Context required to construct an OS-level process sandbox around Minecraft.
 #[derive(Debug, Clone)]
 pub struct SandboxContext {
@@ -16,11 +23,21 @@ pub struct SandboxContext {
     pub wayland_display: Option<String>,
     pub display: Option<String>,
     pub pulse_server: Option<String>,
+    pub shared_pools: SharedPoolsConfig,
 }
 
 impl SandboxContext {
     /// Captures sandbox paths and display/audio session variables from the current environment.
     pub fn from_env(instance_dir: &Path, data_root: &Path) -> Self {
+        Self::from_env_with_pools(instance_dir, data_root, SharedPoolsConfig::default())
+    }
+
+    /// Captures sandbox paths and display/audio session variables with shared pool mount flags.
+    pub fn from_env_with_pools(
+        instance_dir: &Path,
+        data_root: &Path,
+        shared_pools: SharedPoolsConfig,
+    ) -> Self {
         Self {
             instance_dir: instance_dir.to_path_buf(),
             data_root: data_root.to_path_buf(),
@@ -29,6 +46,7 @@ impl SandboxContext {
             wayland_display: env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty()),
             display: env::var("DISPLAY").ok().filter(|s| !s.is_empty()),
             pulse_server: env::var("PULSE_SERVER").ok().filter(|s| !s.is_empty()),
+            shared_pools,
         }
     }
 }
@@ -117,6 +135,34 @@ pub fn build_bwrap_args(
     args.push(inst_str.clone());
     args.push(inst_str);
 
+    // Optional Linux shared pool mounts layered inside the active instance directory
+    if ctx.shared_pools.share_resource_packs {
+        let pool_rp = to_posix_string(&pool_kind_dir(&ctx.data_root, PoolKind::ResourcePacks));
+        let inst_rp = join_posix(&ctx.instance_dir, "resourcepacks");
+        args.push("--ro-bind".to_string());
+        args.push(pool_rp);
+        args.push(inst_rp);
+    }
+    if ctx.shared_pools.share_screenshots {
+        let pool_shots = to_posix_string(&pool_screenshots_dir(&ctx.data_root));
+        let inst_shots = join_posix(&ctx.instance_dir, "screenshots");
+        args.push("--bind".to_string());
+        args.push(pool_shots);
+        args.push(inst_shots);
+    }
+    if ctx.shared_pools.share_shader_packs {
+        let pool_sp = to_posix_string(&pool_kind_dir(&ctx.data_root, PoolKind::ShaderPacks));
+        let upper = to_posix_string(&instance_shader_overlay_upper(&ctx.instance_dir));
+        let work = to_posix_string(&instance_shader_overlay_work(&ctx.instance_dir));
+        let inst_sp = join_posix(&ctx.instance_dir, "shaderpacks");
+        args.push("--overlay-src".to_string());
+        args.push(pool_sp);
+        args.push("--overlay".to_string());
+        args.push(upper);
+        args.push(work);
+        args.push(inst_sp);
+    }
+
     args.push("--bind".to_string());
     args.push("/tmp".to_string());
     args.push("/tmp".to_string());
@@ -149,6 +195,21 @@ pub fn build_bwrap_args(
     args.push(java_bin.to_string_lossy().into_owned());
     args.extend(java_args.iter().cloned());
     args
+}
+
+fn to_posix_string(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Validates every host mount path component with `symlink_metadata()` (CWE-61 / CVE-2026-90616
+/// symlink-escape guard) before constructing `bwrap` arguments.
+pub fn build_bwrap_args_checked(
+    ctx: &SandboxContext,
+    java_bin: &Path,
+    java_args: &[String],
+) -> Result<Vec<String>> {
+    validate_bwrap_pool_mount_paths(&ctx.data_root, &ctx.instance_dir, ctx.shared_pools)?;
+    Ok(build_bwrap_args(ctx, java_bin, java_args))
 }
 
 /// Escapes a path string for inclusion inside a macOS Seatbelt `(subpath "...")` directive.
@@ -237,30 +298,30 @@ pub fn prepare_sandbox_command(
     java_bin: &Path,
     java_args: &[String],
     base_env: &BTreeMap<String, String>,
-) -> PreparedSandboxCommand {
+) -> Result<PreparedSandboxCommand> {
     if !enable_sandbox {
-        return PreparedSandboxCommand {
+        return Ok(PreparedSandboxCommand {
             program: java_bin.to_path_buf(),
             args: java_args.to_vec(),
             env_overrides: base_env.clone(),
             log_note: Some("[deostone] Process sandbox disabled in settings.".to_string()),
             seatbelt_profile_file: None,
-        };
+        });
     }
 
     #[cfg(target_os = "linux")]
     {
         if let Some(bwrap) = find_bwrap_binary() {
-            let args = build_bwrap_args(ctx, java_bin, java_args);
-            return PreparedSandboxCommand {
+            let args = build_bwrap_args_checked(ctx, java_bin, java_args)?;
+            return Ok(PreparedSandboxCommand {
                 program: bwrap,
                 args,
                 env_overrides: base_env.clone(),
                 log_note: Some("[deostone] Process sandbox active (bubblewrap).".to_string()),
                 seatbelt_profile_file: None,
-            };
+            });
         }
-        return PreparedSandboxCommand {
+        return Ok(PreparedSandboxCommand {
             program: java_bin.to_path_buf(),
             args: java_args.to_vec(),
             env_overrides: base_env.clone(),
@@ -269,7 +330,7 @@ pub fn prepare_sandbox_command(
                     .to_string(),
             ),
             seatbelt_profile_file: None,
-        };
+        });
     }
 
     #[cfg(target_os = "macos")]
@@ -284,15 +345,15 @@ pub fn prepare_sandbox_command(
                 java_bin.to_string_lossy().into_owned(),
             ];
             args.extend(java_args.iter().cloned());
-            return PreparedSandboxCommand {
+            return Ok(PreparedSandboxCommand {
                 program: PathBuf::from("sandbox-exec"),
                 args,
                 env_overrides: base_env.clone(),
                 log_note: Some("[deostone] Process sandbox active (macOS Seatbelt).".to_string()),
                 seatbelt_profile_file: Some(profile_path),
-            };
+            });
         }
-        return PreparedSandboxCommand {
+        return Ok(PreparedSandboxCommand {
             program: java_bin.to_path_buf(),
             args: java_args.to_vec(),
             env_overrides: base_env.clone(),
@@ -301,13 +362,13 @@ pub fn prepare_sandbox_command(
                     .to_string(),
             ),
             seatbelt_profile_file: None,
-        };
+        });
     }
 
     #[cfg(windows)]
     {
         let env_overrides = build_windows_sandbox_env(&ctx.instance_dir, base_env);
-        return PreparedSandboxCommand {
+        return Ok(PreparedSandboxCommand {
             program: java_bin.to_path_buf(),
             args: java_args.to_vec(),
             env_overrides,
@@ -316,13 +377,13 @@ pub fn prepare_sandbox_command(
                     .to_string(),
             ),
             seatbelt_profile_file: None,
-        };
+        });
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (ctx, Uuid::new_v4());
-        PreparedSandboxCommand {
+        Ok(PreparedSandboxCommand {
             program: java_bin.to_path_buf(),
             args: java_args.to_vec(),
             env_overrides: base_env.clone(),
@@ -331,7 +392,7 @@ pub fn prepare_sandbox_command(
                     .to_string(),
             ),
             seatbelt_profile_file: None,
-        }
+        })
     }
 }
 
@@ -466,6 +527,7 @@ mod tests {
             wayland_display: Some("wayland-1".to_string()),
             display: Some(":0".to_string()),
             pulse_server: None,
+            shared_pools: SharedPoolsConfig::default(),
         };
         let args = build_bwrap_args(
             &ctx,
@@ -504,6 +566,7 @@ mod tests {
             wayland_display: None,
             display: None,
             pulse_server: None,
+            shared_pools: SharedPoolsConfig::default(),
         };
         let profile = build_seatbelt_profile(&ctx);
 
@@ -543,5 +606,76 @@ mod tests {
             Some("C:\\ProgramData\\NVIDIA")
         );
         let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn linux_bwrap_args_mount_shared_pools_with_overlay_shaderpacks() {
+        let ctx = SandboxContext {
+            instance_dir: PathBuf::from("/home/alice/.local/share/deostone/instances/26.4"),
+            data_root: PathBuf::from("/home/alice/.local/share/deostone"),
+            home_dir: Some(PathBuf::from("/home/alice")),
+            xdg_runtime_dir: None,
+            wayland_display: None,
+            display: None,
+            pulse_server: None,
+            shared_pools: SharedPoolsConfig {
+                share_resource_packs: true,
+                share_shader_packs: true,
+                share_screenshots: true,
+            },
+        };
+        let args = build_bwrap_args(
+            &ctx,
+            Path::new("/home/alice/.local/share/deostone/runtimes/java"),
+            &["-version".to_string()],
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains(
+            "--ro-bind /home/alice/.local/share/deostone/pool/resourcepacks /home/alice/.local/share/deostone/instances/26.4/resourcepacks"
+        ));
+        assert!(joined.contains(
+            "--bind /home/alice/.local/share/deostone/pool/screenshots /home/alice/.local/share/deostone/instances/26.4/screenshots"
+        ));
+        assert!(joined.contains(
+            "--overlay-src /home/alice/.local/share/deostone/pool/shaderpacks --overlay /home/alice/.local/share/deostone/instances/26.4/.deostone-overlay/shaderpacks-upper /home/alice/.local/share/deostone/instances/26.4/.deostone-overlay/shaderpacks-work /home/alice/.local/share/deostone/instances/26.4/shaderpacks"
+        ));
+    }
+
+    #[test]
+    fn bwrap_checked_rejects_symlink_escape_mount_point() {
+        let root = env::temp_dir().join(format!("deostone-bwrap-cwe61-{}", Uuid::new_v4()));
+        let inst = root.join("instances").join("test");
+        let outside = env::temp_dir().join(format!("deostone-outside-{}", Uuid::new_v4()));
+        fs::create_dir_all(&inst).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(root.join("pool").join("resourcepacks")).unwrap();
+
+        let sneaky_rp = inst.join("resourcepacks");
+        #[cfg(windows)]
+        junction::create(&outside, &sneaky_rp).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &sneaky_rp).unwrap();
+
+        let ctx = SandboxContext {
+            instance_dir: inst.clone(),
+            data_root: root.clone(),
+            home_dir: None,
+            xdg_runtime_dir: None,
+            wayland_display: None,
+            display: None,
+            pulse_server: None,
+            shared_pools: SharedPoolsConfig {
+                share_resource_packs: true,
+                share_shader_packs: false,
+                share_screenshots: false,
+            },
+        };
+        let err = build_bwrap_args_checked(&ctx, Path::new("/usr/bin/java"), &[]).unwrap_err();
+        assert!(err.to_string().contains("CWE-61"));
+
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&sneaky_rp);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

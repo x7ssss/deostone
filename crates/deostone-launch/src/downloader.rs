@@ -12,10 +12,10 @@ use tokio::task::JoinSet;
 
 use crate::error::{LaunchError, Result};
 use crate::manifest::{
-    AssetIndexJson, DownloadArtifact, Library, LibraryDownloads, MOJANG_MANIFEST_URL,
-    ModernArguments, VersionJson, VersionManifestV2, current_mojang_arch,
-    current_mojang_arch_bits, current_mojang_os, evaluate_modern_arguments, maven_coord_to_path,
-    resolve_native_classifier, rules_allow,
+    AssetIndexJson, DownloadArtifact, FALLBACK_QUICK_PICK_VERSIONS, Library, LibraryDownloads,
+    MOJANG_MANIFEST_URL, ModernArguments, VersionJson, VersionManifestV2,
+    build_quick_pick_versions, current_mojang_arch, current_mojang_arch_bits, current_mojang_os,
+    evaluate_modern_arguments, maven_coord_to_path, resolve_native_classifier, rules_allow,
 };
 use crate::natives::NativeJarSpec;
 use crate::ornithe::ORNITHE_1_8_9_LIBS;
@@ -65,6 +65,10 @@ impl DataLayout {
         self.root.join("versions")
     }
 
+    pub fn version_manifest_cache_path(&self) -> PathBuf {
+        self.versions_dir().join("version_manifest_v2.json")
+    }
+
     pub fn libraries_dir(&self) -> PathBuf {
         canonicalize_clean_path(&self.root.join("libraries"))
     }
@@ -83,6 +87,12 @@ impl DataLayout {
 
     pub fn instance_dir(&self, name: &str) -> PathBuf {
         self.instances_dir().join(name)
+    }
+
+    /// Global template directory (`<data_dir>/instance-template/`) whose files seed
+    /// newly created instances automatically before Settings Sync runs.
+    pub fn instance_template_dir(&self) -> PathBuf {
+        self.root.join("instance-template")
     }
 
     pub fn version_json_path(&self, version: &str) -> PathBuf {
@@ -535,6 +545,56 @@ async fn fetch_or_load_version_json(
         .ok_or_else(|| LaunchError::VersionNotFound(version.to_string()))?;
 
     download_and_parse_json(client, &entry.url, &local_path, entry.sha1.as_deref()).await
+}
+
+/// Synchronously loads cached Mojang `version_manifest_v2.json` quick-pick versions from disk,
+/// falling back to [`FALLBACK_QUICK_PICK_VERSIONS`] when absent or unreadable.
+pub fn load_cached_quick_pick_versions(layout: &DataLayout) -> Vec<String> {
+    let cache_path = layout.version_manifest_cache_path();
+    if let Ok(bytes) = std::fs::read(&cache_path) {
+        if let Ok(manifest) = serde_json::from_slice::<VersionManifestV2>(&bytes) {
+            return build_quick_pick_versions(&manifest);
+        }
+    }
+    FALLBACK_QUICK_PICK_VERSIONS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// Fetches Mojang's `version_manifest_v2.json` asynchronously with a short timeout, updates the
+/// local cache on success, and returns the 4 smart quick-pick versions. Falls back to the cached
+/// manifest (or built-in defaults) when offline.
+pub async fn fetch_quick_pick_versions(layout: &DataLayout) -> Vec<String> {
+    let client = match Client::builder()
+        .user_agent("deostone/0.1")
+        .connect_timeout(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return load_cached_quick_pick_versions(layout),
+    };
+
+    if let Ok(resp) = client.get(MOJANG_MANIFEST_URL).send().await {
+        if let Ok(resp) = resp.error_for_status() {
+            if let Ok(bytes) = resp.bytes().await {
+                if let Ok(manifest) = serde_json::from_slice::<VersionManifestV2>(&bytes) {
+                    let cache_path = layout.version_manifest_cache_path();
+                    if let Some(parent) = cache_path.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
+                    }
+                    let tmp_path = cache_path.with_extension("json.tmp");
+                    if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+                        let _ = tokio::fs::rename(&tmp_path, &cache_path).await;
+                    }
+                    return build_quick_pick_versions(&manifest);
+                }
+            }
+        }
+    }
+
+    load_cached_quick_pick_versions(layout)
 }
 
 async fn fetch_or_load_asset_index(

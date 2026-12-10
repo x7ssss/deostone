@@ -110,6 +110,8 @@ fn run_launch(args: &[String]) {
     let mut java_path: Option<PathBuf> = None;
     let mut instance: Option<String> = None;
     let mut data_dir: Option<PathBuf> = None;
+    let mut quick_play_server: Option<String> = None;
+    let mut quick_play_world: Option<String> = None;
     let mut dry_run = false;
     let mut rescue = false;
 
@@ -172,6 +174,14 @@ fn run_launch(args: &[String]) {
                 data_dir = Some(PathBuf::from(require_arg_value(args, i, "--data-dir")));
                 i += 1;
             }
+            "--join" => {
+                quick_play_server = Some(require_arg_value(args, i, "--join").to_string());
+                i += 1;
+            }
+            "--world" => {
+                quick_play_world = Some(require_arg_value(args, i, "--world").to_string());
+                i += 1;
+            }
             "--dry-run" => dry_run = true,
             "-h" | "--help" => {
                 print_help();
@@ -192,6 +202,11 @@ fn run_launch(args: &[String]) {
         process::exit(2);
     };
 
+    if quick_play_server.is_some() && quick_play_world.is_some() {
+        eprintln!("error: --join and --world cannot be used together");
+        process::exit(2);
+    }
+
     let req = LaunchRequest {
         version,
         username,
@@ -205,7 +220,8 @@ fn run_launch(args: &[String]) {
         mods,
         rescue,
         force_opengl: false,
-        quick_play_server: None,
+        quick_play_server,
+        quick_play_world,
         instance,
         data_dir,
         java_path,
@@ -417,6 +433,8 @@ fn print_help() {
            --java <path>                  Path to java/javaw executable override\n  \
            --instance <name>              Instance folder name under <data-dir>/instances/\n  \
            --data-dir <path>              Override base data directory\n  \
+           --join <host[:port]>           Direct-connect / Quick Play multiplayer server\n  \
+           --world <folder>               Quick Play singleplayer world folder (MC >=1.20)\n  \
            --dry-run                      Prepare files/options and print resolved command without launching\n  \
            -h, --help                     Show this help message"
     );

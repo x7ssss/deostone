@@ -7,16 +7,18 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use deostone_probe::{
-    GcKind, GraphicsBackend, ProfileConfig, parse_mc_26_minor, probe_and_generate_with_rescue,
-    remediation_message_for_gl_probe,
+    GcKind, GraphicsBackend, ProfileConfig, generate_modern_java25_jvm_profile,
+    is_mc_26_1_or_newer, parse_mc_26_minor, probe_and_generate_with_rescue, probe_system,
+    remediation_message_for_gl_probe, sanitize_jvm_flags,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{offline_player_uuid, redact_game_args};
-use crate::config::load_config;
+use crate::config::{SharedPoolsConfig, load_config};
+use crate::crash_analyzer::{CrashDiagnosis, analyze_crash_session, is_abnormal_exit};
 use crate::downloader::{
     DataLayout, LoaderOverlay, OverlayLibrary, PreparedVersion, canonicalize_clean_path,
     prepare_version, resolve_vanilla_version_json,
@@ -28,29 +30,39 @@ use crate::fabric::{
 };
 use crate::forge::resolve_neoforge_or_forge_overlay;
 use crate::instances::{
-    GraphicsApiOverride, ModLoader, add_instance_playtime, find_optifine_mod_jar,
+    GraphicsApiOverride, ModLoader, UpdateChannel, add_instance_playtime, find_optifine_mod_jar,
     is_legacy_optifine_mc_version, load_instance, recommended_loader_for_version,
+    save_instance_metadata,
 };
 use crate::java::filter_supported_jvm_flags_cached;
 use crate::manifest::{
     GameArgContext, JvmArgContext, current_mojang_arch, current_mojang_os,
     evaluate_modern_arguments, substitute_game_placeholders, substitute_jvm_placeholders,
 };
+use crate::mod_manager::ensure_fabric_api_for_bundled_client;
 use crate::mods::{
-    ModSelection, default_deostone_client_modern_search_dirs, default_deostone_client_search_dirs,
-    ensure_performance_mods_for_profile, sync_local_deostone_client_mod,
-    sync_local_deostone_client_modern_mod,
+    DeostoneClientFlavor, ModSelection, deostone_client_flavor_for,
+    ensure_performance_mods_for_profile, supports_bundled_deostone_client,
+    sync_bundled_deostone_client,
 };
 use crate::natives::{NativeJarSpec, allocate_ephemeral_natives_dir, prepare_ephemeral_natives};
 use crate::options::{
-    detect_iris_shaders_pinned_opengl, merge_instance_options_with_override_and_probe,
+    detect_iris_shaders_pinned_opengl, detect_iris_vulkan_capable, merge_instance_options_full,
+    sync_graphics_api_from_options, tune_instance_mod_configs,
 };
 use crate::ornithe::resolve_ornithe_overlay;
 use crate::probe_cache::probe_graphics_cached;
 use crate::progress::{LaunchProgress, ProgressCallback, emit_progress};
+use crate::quick_play::{
+    QUICK_PLAY_LOG_REL_PATH, QuickPlayTarget, build_quick_play_target_args,
+    is_quick_play_modern_version,
+};
 use crate::runtime::{ensure_java_runtime_for_major, select_required_java_major};
+use crate::pools::{PoolSessionGuard, gc_unreferenced_blobs, prepare_instance_pools};
 use crate::sandbox::{SandboxContext, prepare_sandbox_command};
 use crate::security::scan_instance_mods_integrity;
+use crate::settings_sync::{SyncPushOutcome, post_exit_push_sync, pre_launch_pull_sync};
+use crate::world_backups::backup_instance_worlds;
 
 #[cfg(windows)]
 const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
@@ -96,6 +108,7 @@ pub struct LaunchRequest {
     pub rescue: bool,
     pub force_opengl: bool,
     pub quick_play_server: Option<String>,
+    pub quick_play_world: Option<String>,
     pub instance: Option<String>,
     pub data_dir: Option<PathBuf>,
     pub java_path: Option<PathBuf>,
@@ -121,6 +134,7 @@ impl std::fmt::Debug for LaunchRequest {
             .field("rescue", &self.rescue)
             .field("force_opengl", &self.force_opengl)
             .field("quick_play_server", &self.quick_play_server)
+            .field("quick_play_world", &self.quick_play_world)
             .field("instance", &self.instance)
             .field("data_dir", &self.data_dir)
             .field("java_path", &self.java_path)
@@ -177,6 +191,16 @@ pub struct LaunchSpec {
     pub auto_copy_screenshots: bool,
     #[serde(default = "default_true_bool")]
     pub enable_sandbox: bool,
+    #[serde(default = "default_true_bool")]
+    pub enable_gamemode: bool,
+    #[serde(default)]
+    pub force_x11: bool,
+    #[serde(default)]
+    pub mc_version: String,
+    #[serde(default)]
+    pub sync_opt_out: bool,
+    #[serde(default)]
+    pub shared_pools: SharedPoolsConfig,
     pub timings: LaunchTimings,
 }
 
@@ -248,6 +272,14 @@ impl LaunchSpec {
             out.push(expanded);
         };
 
+        let error_file_flag = format!(
+            "-XX:ErrorFile={}",
+            self.instance_dir
+                .join("logs")
+                .join("hs_err_pid%p.log")
+                .display()
+        );
+
         if has_modern_jvm {
             for token in &self.modern_jvm_args {
                 push_substituted(&mut args, token);
@@ -257,6 +289,9 @@ impl LaunchSpec {
             }
             args.extend(self.jvm_flags.iter().cloned());
             args.extend(java4shell_mitigation_flags(self.jdk_major, &args));
+            if !args.iter().any(|a| a.starts_with("-XX:ErrorFile=")) {
+                args.push(error_file_flag);
+            }
             if !saw_library_path {
                 args.insert(0, format!("-Djava.library.path={}", natives_dir.display()));
             }
@@ -271,6 +306,9 @@ impl LaunchSpec {
             }
             args.extend(self.jvm_flags.iter().cloned());
             args.extend(java4shell_mitigation_flags(self.jdk_major, &args));
+            if !args.iter().any(|a| a.starts_with("-XX:ErrorFile=")) {
+                args.push(error_file_flag);
+            }
             args.push("-cp".to_string());
             args.push(classpath);
         }
@@ -312,7 +350,9 @@ pub struct SuperviseResult {
     pub natives_ms: u64,
     pub game_session_ms: u64,
     pub exit_code: i32,
+    pub abnormal_exit: bool,
     pub vulkan_crash_detected: bool,
+    pub crash_diagnosis: Option<CrashDiagnosis>,
 }
 
 /// Synchronous convenience wrapper around [`launch_minecraft_with_progress`] using a Tokio runtime.
@@ -484,19 +524,11 @@ pub async fn prepare_launch_spec(
         }
     }
     let effective_rescue = probe_profile.rescue_mode;
-    let raw_jvm_flags = if effective_rescue {
-        probe_profile.jvm.flags.clone()
-    } else {
-        match req.gc {
-            Some(GcKind::GenZGC) => probe_profile
-                .optional_zgc
-                .as_ref()
-                .map(|z| z.flags.clone())
-                .unwrap_or_else(|| probe_profile.jvm.flags.clone()),
-            _ => probe_profile.jvm.flags.clone(),
-        }
-    };
-    let jvm_flags = filter_supported_jvm_flags_cached(&layout, &java.executable, raw_jvm_flags);
+    let compact_object_headers = instance_meta
+        .as_ref()
+        .map(|m| m.compact_object_headers)
+        .unwrap_or(true);
+    let effective_force_x11 = instance_meta.as_ref().is_some_and(|m| m.force_x11);
 
     let loader_start = Instant::now();
     let vanilla_optifine_jar = if effective_loader == ModLoader::Vanilla
@@ -552,29 +584,20 @@ pub async fn prepare_launch_spec(
     }
 
     let mods_start = Instant::now();
-    let (mods_downloaded_count, mods_cached_count) = match (is_perf, effective_loader) {
+    let (mut mods_downloaded_count, mods_cached_count) = match (is_perf, effective_loader) {
         (true, ModLoader::Ornithe) => {
-            let counts = ensure_performance_mods_for_profile(
+            ensure_performance_mods_for_profile(
                 &instance_dir,
                 &req.version,
                 req.mods,
                 effective_rescue,
                 progress.as_ref(),
             )
-            .await?;
-            let search_dirs = default_deostone_client_search_dirs();
-            let _ = sync_local_deostone_client_mod(&instance_dir, &search_dirs)?;
-            counts
+            .await?
         }
         (true, ModLoader::Fabric) => {
-            let counts =
-                ensure_modern_fabric_performance_mods(&instance_dir, &req.version, progress.as_ref())
-                    .await?;
-            if req.version.trim() == "26.3" || req.version.trim().starts_with("26.3.") {
-                let search_dirs = default_deostone_client_modern_search_dirs();
-                let _ = sync_local_deostone_client_modern_mod(&instance_dir, &search_dirs)?;
-            }
-            counts
+            ensure_modern_fabric_performance_mods(&instance_dir, &req.version, progress.as_ref())
+                .await?
         }
         (true, ModLoader::Quilt) => {
             ensure_modern_quilt_performance_mods(&instance_dir, &req.version, progress.as_ref())
@@ -590,16 +613,122 @@ pub async fn prepare_launch_spec(
         }
         _ => (0, 0),
     };
+
+    // Built-in Deostone Client sync / opt-out cleanup & >=26.4 Fabric API guard
+    if let Some(flavor) = deostone_client_flavor_for(&req.version, effective_loader) {
+        let effective_bundle_deostone_client = instance_meta
+            .as_ref()
+            .map(|m| m.bundle_deostone_client)
+            .unwrap_or_else(|| supports_bundled_deostone_client(&req.version, effective_loader));
+        let _ = sync_bundled_deostone_client(
+            &instance_dir,
+            &req.version,
+            effective_loader,
+            effective_bundle_deostone_client,
+        )?;
+        if effective_bundle_deostone_client && flavor == DeostoneClientFlavor::Modern264 {
+            let effective_update_channel = instance_meta
+                .as_ref()
+                .map(|m| m.update_channel)
+                .unwrap_or(UpdateChannel::Release);
+            match ensure_fabric_api_for_bundled_client(
+                &instance_dir,
+                &req.version,
+                effective_update_channel,
+            )
+            .await
+            {
+                Ok(true) => {
+                    mods_downloaded_count += 1;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[deostone] warning: failed to auto-install fabric-api for {} (fabric): {err}",
+                        req.version
+                    );
+                }
+            }
+        }
+    }
+
+    // Pre-launch remote SMP pack delta-sync (non-blocking if offline or unreachable).
+    if let Some(pack_url) = instance_meta
+        .as_ref()
+        .and_then(|m| m.remote_pack_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        emit_progress(
+            progress.as_ref(),
+            LaunchProgress::ResolvingManifest {
+                stage: "Syncing remote SMP pack...".to_string(),
+            },
+        );
+        match crate::remote_pack::sync_remote_pack(&instance_dir, pack_url).await {
+            Ok(report) => {
+                mods_downloaded_count += report.added_or_updated_mods.len();
+                for warn in &report.warnings {
+                    eprintln!("[deostone] pack-sync warning: {warn}");
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[deostone] warning: remote SMP pack sync failed ({err}); launching with existing local mods"
+                );
+            }
+        }
+    }
     let mods_ms = mods_start.elapsed().as_millis() as u64;
+
+    let heavy_modded = count_active_mod_jars(&instance_dir) >= 40;
+    let raw_jvm_flags = if effective_rescue {
+        probe_profile.jvm.flags.clone()
+    } else if is_mc_26_1_or_newer(&req.version) && java.major_version >= 25 {
+        generate_modern_java25_jvm_profile(
+            &probe_profile.hardware,
+            java.major_version,
+            &req.version,
+            heavy_modded,
+            compact_object_headers,
+        )
+        .flags
+    } else {
+        match req.gc {
+            Some(GcKind::GenZGC) => probe_profile
+                .optional_zgc
+                .as_ref()
+                .map(|z| z.flags.clone())
+                .unwrap_or_else(|| probe_profile.jvm.flags.clone()),
+            _ => probe_profile.jvm.flags.clone(),
+        }
+    };
+    let mut sanitized_jvm_flags = sanitize_jvm_flags(
+        raw_jvm_flags,
+        java.major_version,
+        &req.version,
+        compact_object_headers,
+    );
+    if let Some(override_mb) = instance_meta.as_ref().and_then(|m| m.heap_override_mb) {
+        apply_heap_override_mb(&mut sanitized_jvm_flags, override_mb);
+    }
+    let jvm_flags =
+        filter_supported_jvm_flags_cached(&layout, &java.executable, sanitized_jvm_flags);
 
     // Pre-launch mod integrity scan before options merge / launch handoff
     scan_instance_mods_integrity(&instance_dir, &layout.root)?;
 
     emit_progress(progress.as_ref(), LaunchProgress::MergingOptions);
     let options_start = Instant::now();
-    let shaders_pinned =
-        effective_force_opengl || detect_iris_shaders_pinned_opengl(&instance_dir);
-    let graphics_backend = merge_instance_options_with_override_and_probe(
+    let cfg = load_config(&layout);
+    let iris_vulkan_capable = detect_iris_vulkan_capable(&instance_dir);
+    let mc_26_minor = parse_mc_26_minor(&req.version);
+    // Do NOT force-pin OpenGL when Iris 1.12+ (Vulkan-capable) is installed or on MC >= 26.4.
+    let shaders_pinned = effective_force_opengl
+        || (!iris_vulkan_capable
+            && mc_26_minor.is_none_or(|m| m < 4)
+            && detect_iris_shaders_pinned_opengl(&instance_dir));
+    let graphics_backend = merge_instance_options_full(
         &instance_dir,
         &probe_profile.options,
         &probe_profile.hardware,
@@ -607,10 +736,79 @@ pub async fn prepare_launch_spec(
         shaders_pinned,
         effective_api_override,
         gl_probe.as_ref().map(|g| g.vulkan_1_2_supported),
+        cfg.enable_vram_guard,
     )?;
-    let vulkan_watchdog_eligible = parse_mc_26_minor(&req.version).is_some_and(|m| m >= 3)
-        && graphics_backend == Some(GraphicsBackend::Vulkan);
+    let sync_opt_out = instance_meta.as_ref().is_some_and(|m| m.sync_opt_out);
+    let use_shared_pools = instance_meta.as_ref().map_or(true, |m| m.use_shared_pools);
+    let effective_shared_pools = cfg.shared_pools.effective_for_instance(use_shared_pools);
+    if !req.dry_run {
+        if let Err(err) = pre_launch_pull_sync(
+            &layout.root,
+            &instance_dir,
+            &req.version,
+            &cfg.settings_sync,
+            sync_opt_out,
+        ) {
+            eprintln!("[deostone] warning: pre-launch settings sync pull failed: {err}");
+        }
+        if effective_shared_pools.any_enabled() {
+            let pool_report =
+                prepare_instance_pools(&layout.root, &instance_dir, effective_shared_pools)?;
+            if let Some(note) = pool_report.status_note() {
+                eprintln!("[deostone] shared pools: {note}");
+            }
+        }
+    }
+    if is_perf && !instance_meta.as_ref().is_some_and(|m| m.hardware_tuned) {
+        match tune_instance_mod_configs(&instance_dir, &probe_profile.hardware) {
+            Ok(report) => {
+                if let Some(warn) = report.c2me_warning {
+                    eprintln!("[deostone] warning: {warn}");
+                }
+                if let Some(mut meta) = instance_meta.clone() {
+                    meta.hardware_tuned = true;
+                    let _ = save_instance_metadata(&instance_dir, &meta);
+                }
+            }
+            Err(err) => {
+                eprintln!("[deostone] warning: failed to auto-tune mod configs: {err}");
+            }
+        }
+    }
+    let vulkan_watchdog_eligible = is_vulkan_watchdog_eligible(
+        &req.version,
+        graphics_backend,
+        effective_api_override,
+        shaders_pinned,
+    );
     let options_ms = options_start.elapsed().as_millis() as u64;
+
+    if !req.dry_run {
+        if let Some(meta) = instance_meta.as_ref() {
+            if meta.auto_backup_worlds {
+                match backup_instance_worlds(
+                    &instance_dir,
+                    meta.max_backups_per_world,
+                    meta.max_backup_bytes,
+                ) {
+                    Ok(report) => {
+                        if !report.backed_up_worlds.is_empty() || !report.skipped_locked.is_empty() {
+                            eprintln!(
+                                "[deostone] pre-launch world backup: {} backed up, {} unchanged, {} locked, {} pruned",
+                                report.backed_up_worlds.len(),
+                                report.skipped_unchanged.len(),
+                                report.skipped_locked.len(),
+                                report.pruned_files
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[deostone] warning: pre-launch world backup failed: {err}");
+                    }
+                }
+            }
+        }
+    }
 
     let uuid = req
         .uuid
@@ -627,6 +825,35 @@ pub async fn prepare_launch_spec(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("legacy");
+
+    // Pre-launch delta-only skin & cape sync (Microsoft accounts only; non-blocking on failure).
+    if !req.dry_run && user_type.eq_ignore_ascii_case("msa") {
+        let skin_id = instance_meta
+            .as_ref()
+            .and_then(|m| m.skin_id.as_deref());
+        let cape_id = instance_meta
+            .as_ref()
+            .and_then(|m| m.cape_id.as_deref());
+        if skin_id.is_some() || cape_id.is_some() {
+            match crate::skins::sync_instance_skin_and_cape_pre_launch(
+                &layout.root,
+                true,
+                &uuid,
+                access_token,
+                skin_id,
+                cape_id,
+            )
+            .await
+            {
+                crate::skins::SkinSyncOutcome::SkippedConcurrentSession(msg)
+                | crate::skins::SkinSyncOutcome::Warning(msg) => {
+                    eprintln!("[deostone-skins] {msg}");
+                }
+                _ => {}
+            }
+        }
+    }
+
     let log_dir = instance_dir.join("logs");
     fs::create_dir_all(&log_dir).map_err(|e| {
         LaunchError::io(format!("failed to create log directory {}", log_dir.display()), e)
@@ -642,10 +869,34 @@ pub async fn prepare_launch_spec(
         access_token,
         user_type,
     )?;
-    game_args.extend(build_quick_play_args(
-        &req.version,
-        req.quick_play_server.as_deref(),
-    ));
+    let quick_play_target = if let Some(folder) = req
+        .quick_play_world
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(QuickPlayTarget::Singleplayer {
+            folder: folder.to_string(),
+        })
+    } else if let Some(addr) = req
+        .quick_play_server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(QuickPlayTarget::Multiplayer {
+            address: addr.to_string(),
+        })
+    } else {
+        None
+    };
+    let qp_args = build_quick_play_target_args(&req.version, quick_play_target.as_ref());
+    let has_qp_path = qp_args.iter().any(|a| a == "--quickPlayPath");
+    game_args.extend(qp_args);
+    if is_quick_play_modern_version(&req.version) && !has_qp_path {
+        game_args.push("--quickPlayPath".to_string());
+        game_args.push(QUICK_PLAY_LOG_REL_PATH.to_string());
+    }
 
     let timings = LaunchTimings {
         manifest_ms: pre_manifest_ms + loader_ms + prepared.manifest_ms,
@@ -659,8 +910,12 @@ pub async fn prepare_launch_spec(
         game_session_ms: 0,
     };
 
+    #[allow(unused_mut)]
+    let mut env_vars = probe_profile.env_vars;
+    #[cfg(target_os = "linux")]
+    apply_linux_launch_env(&mut env_vars, effective_force_x11);
+
     let version_name = prepared.version_json.id.clone();
-    let cfg = load_config(&layout);
     Ok(LaunchSpec {
         profile: req.profile,
         java_bin: java.executable,
@@ -676,7 +931,7 @@ pub async fn prepare_launch_spec(
         graphics_backend,
         vulkan_watchdog_eligible,
         log_file,
-        env_vars: probe_profile.env_vars,
+        env_vars,
         jvm_flags,
         modern_jvm_args: prepared.modern_jvm_args,
         extra_jvm_args: prepared.extra_jvm_args,
@@ -691,6 +946,11 @@ pub async fn prepare_launch_spec(
         rescue_reason: probe_profile.rescue_reason,
         auto_copy_screenshots: cfg.auto_copy_screenshots,
         enable_sandbox: cfg.enable_sandbox,
+        enable_gamemode: cfg.enable_gamemode,
+        force_x11: effective_force_x11,
+        mc_version: req.version.clone(),
+        sync_opt_out,
+        shared_pools: effective_shared_pools,
         timings,
     })
 }
@@ -736,6 +996,10 @@ pub fn supervise_launch_spec(
         None
     };
 
+    let pool_session_guard =
+        PoolSessionGuard::acquire_for_account(&data_root_buf, Some(&spec.uuid)).ok();
+
+    let launch_instant = SystemTime::now();
     let session_start = Instant::now();
     let (exit_code, saw_vulkan_error) = spawn_and_supervise(
         &spec.java_bin,
@@ -743,10 +1007,14 @@ pub fn supervise_launch_spec(
         &spec.instance_dir,
         &data_root_buf,
         spec.enable_sandbox,
+        spec.enable_gamemode,
+        spec.shared_pools,
         &spec.env_vars,
         &spec.log_file,
     )?;
     let game_session_ms = session_start.elapsed().as_millis() as u64;
+    drop(pool_session_guard);
+    let _ = gc_unreferenced_blobs(&data_root_buf);
 
     stop_watcher.store(true, Ordering::Relaxed);
     if let Some(handle) = watcher_handle {
@@ -754,6 +1022,42 @@ pub fn supervise_launch_spec(
     }
 
     let _ = add_instance_playtime(&spec.instance_dir, game_session_ms / 1000);
+    let _ = sync_graphics_api_from_options(&spec.instance_dir);
+
+    let sync_layout = DataLayout {
+        root: data_root_buf.clone(),
+    };
+    let sync_cfg = load_config(&sync_layout).settings_sync;
+    let effective_mc_ver = if spec.mc_version.is_empty() {
+        spec.version_name.as_str()
+    } else {
+        spec.mc_version.as_str()
+    };
+    match post_exit_push_sync(
+        &data_root_buf,
+        &spec.instance_dir,
+        effective_mc_ver,
+        exit_code,
+        &sync_cfg,
+        spec.sync_opt_out,
+    ) {
+        Ok(SyncPushOutcome::AbortedResetDetected { reverted_keys }) => {
+            eprintln!(
+                "[deostone] warning: settings sync push aborted (reset protection triggered; {} core keys reverted to vanilla defaults: {})",
+                reverted_keys.len(),
+                reverted_keys.join(", ")
+            );
+        }
+        Ok(SyncPushOutcome::AbortedUncleanStart) => {
+            eprintln!(
+                "[deostone] warning: settings sync push skipped (options.txt reported startedCleanly:false)"
+            );
+        }
+        Err(err) => {
+            eprintln!("[deostone] warning: post-exit settings sync push failed: {err}");
+        }
+        Ok(_) => {}
+    }
 
     let vulkan_crash_detected = evaluate_vulkan_watchdog(
         spec.vulkan_watchdog_eligible,
@@ -762,6 +1066,22 @@ pub fn supervise_launch_spec(
         saw_vulkan_error,
     );
 
+    let abnormal_exit = is_abnormal_exit(exit_code, &spec.instance_dir, launch_instant);
+    let crash_diagnosis = if abnormal_exit {
+        let host_ram_mb = probe_system().usable_ram_mb;
+        let current_xmx_mb = extract_xmx_mb_from_flags(&spec.jvm_flags).unwrap_or(4096);
+        analyze_crash_session(
+            &spec.instance_dir,
+            Some(&spec.log_file),
+            exit_code,
+            launch_instant,
+            host_ram_mb,
+            current_xmx_mb,
+        )
+    } else {
+        None
+    };
+
     natives_guard.cleanup();
 
     Ok(SuperviseResult {
@@ -769,8 +1089,135 @@ pub fn supervise_launch_spec(
         natives_ms,
         game_session_ms,
         exit_code,
+        abnormal_exit,
         vulkan_crash_detected,
+        crash_diagnosis,
     })
+}
+
+/// Result of checking host available physical RAM against an instance's `-Xmx` allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RamSafetyCheck {
+    pub allocated_xmx_mb: u32,
+    pub available_ram_mb: u64,
+    pub is_low_ram: bool,
+    pub safe_clamp_mb: u32,
+    pub warning_message: Option<String>,
+}
+
+/// Pure pre-launch RAM safety evaluation: warns when host available physical RAM is below
+/// `allocated_xmx_mb` and computes a safe `-Xmx` clamp value (preserving ~512 MB for OS headroom,
+/// floored at 1024 MB and aligned to 256 MB increments when possible).
+pub fn check_host_free_ram(allocated_xmx_mb: u32, available_ram_mb: u64) -> RamSafetyCheck {
+    let is_low_ram = allocated_xmx_mb > 0 && available_ram_mb < allocated_xmx_mb as u64;
+    let safe_clamp_mb = if is_low_ram {
+        let headroom = available_ram_mb.saturating_sub(512);
+        let aligned = (headroom / 256) * 256;
+        aligned.clamp(1024, allocated_xmx_mb as u64) as u32
+    } else {
+        allocated_xmx_mb
+    };
+    let warning_message = if is_low_ram {
+        Some(format!(
+            "Low host RAM: {available_ram_mb} MB free, but this instance requests {allocated_xmx_mb} MB (-Xmx). Clamp to {safe_clamp_mb} MB to prevent swap thrashing or OOM."
+        ))
+    } else {
+        None
+    };
+    RamSafetyCheck {
+        allocated_xmx_mb,
+        available_ram_mb,
+        is_low_ram,
+        safe_clamp_mb,
+        warning_message,
+    }
+}
+
+/// Checks live available physical RAM against the effective `-Xmx` that `instance_id`
+/// would allocate on launch.
+pub fn check_instance_ram_safety(
+    layout: &DataLayout,
+    instance_id: &str,
+    profile_kind: LaunchProfileKind,
+    use_zgc: bool,
+) -> RamSafetyCheck {
+    let available_ram_mb = deostone_probe::probe_available_ram_mb();
+    let meta = crate::instances::load_instance(layout, instance_id).ok();
+    let allocated_xmx_mb = if let Some(override_mb) = meta.as_ref().and_then(|m| m.heap_override_mb)
+    {
+        override_mb.clamp(512, 32768)
+    } else {
+        let mc_version = meta
+            .as_ref()
+            .map(|m| m.mc_version.as_str())
+            .unwrap_or("1.8.9");
+        let loader = meta
+            .as_ref()
+            .map(|m| m.loader)
+            .unwrap_or(crate::instances::ModLoader::Ornithe);
+        let jdk_major = crate::runtime::select_required_java_major(None, mc_version, loader);
+        let hw = deostone_probe::probe_system();
+        let prof = deostone_probe::generate_profile(
+            hw.clone(),
+            deostone_probe::ProfileConfig { jdk_major },
+        );
+        let flags = if deostone_probe::is_mc_26_1_or_newer(mc_version) && jdk_major >= 25 {
+            deostone_probe::generate_modern_java25_jvm_profile(
+                &hw, jdk_major, mc_version, false, true,
+            )
+            .flags
+        } else if use_zgc && profile_kind == LaunchProfileKind::Performance {
+            prof.optional_zgc
+                .as_ref()
+                .map(|z| z.flags.clone())
+                .unwrap_or(prof.jvm.flags)
+        } else {
+            prof.jvm.flags
+        };
+        extract_xmx_mb_from_flags(&flags).unwrap_or(2048)
+    };
+    check_host_free_ram(allocated_xmx_mb, available_ram_mb)
+}
+
+fn apply_heap_override_mb(flags: &mut Vec<String>, target_mb: u32) {
+    let clamped_mb = target_mb.clamp(512, 32768);
+    let mut saw_xmx = false;
+    for flag in flags.iter_mut() {
+        if flag.starts_with("-Xmx") {
+            *flag = format!("-Xmx{clamped_mb}M");
+            saw_xmx = true;
+        } else if let Some(xms_mb) = parse_jvm_mem_flag(flag, "-Xms") {
+            if xms_mb > clamped_mb {
+                *flag = format!("-Xms{clamped_mb}M");
+            }
+        }
+    }
+    if !saw_xmx {
+        flags.push(format!("-Xmx{clamped_mb}M"));
+    }
+}
+
+fn extract_xmx_mb_from_flags(flags: &[String]) -> Option<u32> {
+    flags
+        .iter()
+        .rev()
+        .find_map(|f| parse_jvm_mem_flag(f, "-Xmx"))
+}
+
+fn parse_jvm_mem_flag(flag: &str, prefix: &str) -> Option<u32> {
+    let rest = flag.strip_prefix(prefix)?;
+    if rest.is_empty() {
+        return None;
+    }
+    let last = rest.chars().last()?;
+    if last == 'G' || last == 'g' {
+        let val: u32 = rest[..rest.len() - 1].parse().ok()?;
+        Some(val.saturating_mul(1024))
+    } else if last == 'M' || last == 'm' {
+        rest[..rest.len() - 1].parse().ok()
+    } else {
+        None
+    }
 }
 
 /// Synthesizes a lightweight LaunchWrapper overlay (`net.minecraft:launchwrapper:1.12`,
@@ -805,6 +1252,28 @@ pub fn build_vanilla_optifine_overlay(
     }
 }
 
+/// Returns `true` when the launch should arm the Vulkan crash watchdog.
+/// - On MC `>=26.4` (where Mojang removed automatic Vulkan-to-OpenGL crash fallback), any launch
+///   using `default` (`Auto`) or `prefer_vulkan` (`Vulkan`) without an OpenGL pin is eligible.
+/// - On MC `26.3`, launches routed to `Vulkan` are eligible.
+pub fn is_vulkan_watchdog_eligible(
+    mc_version: &str,
+    graphics_backend: Option<GraphicsBackend>,
+    api_override: GraphicsApiOverride,
+    shaders_pinned: bool,
+) -> bool {
+    let Some(minor) = parse_mc_26_minor(mc_version) else {
+        return false;
+    };
+    if minor >= 4 {
+        api_override != GraphicsApiOverride::OpenGL && !shaders_pinned
+    } else if minor >= 3 {
+        graphics_backend == Some(GraphicsBackend::Vulkan)
+    } else {
+        false
+    }
+}
+
 /// Evaluates whether the 26.3+/26.4+ Vulkan crash-loop watchdog should offer OpenGL recovery.
 pub fn evaluate_vulkan_watchdog(
     watchdog_eligible: bool,
@@ -820,65 +1289,15 @@ pub fn is_vulkan_crash_log_line(line: &str) -> bool {
     line.contains("VK_ERROR_DEVICE_LOST") || line.contains("BackendCreationException")
 }
 
-/// Returns `true` for Minecraft 1.20+ and 26.x+ versions that use `--quickPlayMultiplayer`.
-fn is_quick_play_modern_version(mc_version: &str) -> bool {
-    let core = mc_version.trim().split(['-', '+']).next().unwrap_or("");
-    let mut parts = core.split('.');
-    let major = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    let minor = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    major >= 26 || major > 1 || (major == 1 && minor >= 20)
-}
-
 /// Formats direct-connect / quick-play CLI arguments for modern (`1.20+`/`26.x`) or legacy (`< 1.20`) Minecraft.
 pub fn build_quick_play_args(mc_version: &str, server: Option<&str>) -> Vec<String> {
-    let Some(trimmed) = server.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Vec::new();
-    };
-    if is_quick_play_modern_version(mc_version) {
-        return vec![
-            "--quickPlayMultiplayer".to_string(),
-            trimmed.to_string(),
-        ];
-    }
-
-    let (host, port) = if let Some(rest) = trimmed.strip_prefix('[') {
-        if let Some((h, p)) = rest.split_once("]:") {
-            let p = p.trim();
-            if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
-                (h.trim(), p)
-            } else {
-                (h.trim(), "25565")
-            }
-        } else {
-            (trimmed.trim_matches(|c| c == '[' || c == ']'), "25565")
-        }
-    } else if let Some((h, p)) = trimmed.rsplit_once(':') {
-        let p = p.trim();
-        if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
-            (h.trim(), p)
-        } else {
-            (trimmed, "25565")
-        }
-    } else {
-        (trimmed, "25565")
-    };
-
-    if host.is_empty() {
-        return Vec::new();
-    }
-
-    vec![
-        "--server".to_string(),
-        host.to_string(),
-        "--port".to_string(),
-        port.to_string(),
-    ]
+    let target = server
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| QuickPlayTarget::Multiplayer {
+            address: s.to_string(),
+        });
+    build_quick_play_target_args(mc_version, target.as_ref())
 }
 
 fn build_game_args(
@@ -965,12 +1384,140 @@ fn prefer_javaw_on_windows(java_bin: &Path) -> PathBuf {
     java_bin.to_path_buf()
 }
 
+fn count_active_mod_jars(instance_dir: &Path) -> usize {
+    let mods_dir = instance_dir.join("mods");
+    let Ok(entries) = fs::read_dir(mods_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| {
+                        let lower = n.to_ascii_lowercase();
+                        lower.ends_with(".jar") && !lower.ends_with(".disabled")
+                    })
+        })
+        .count()
+}
+
+/// Applies Linux-specific display driver environment overrides.
+/// Leaves `SDL_VIDEO_DRIVER` unset by default; sets `SDL_VIDEO_DRIVER=x11` only when `force_x11` is `true`.
+pub fn apply_linux_launch_env(env_vars: &mut BTreeMap<String, String>, force_x11: bool) {
+    if force_x11 {
+        env_vars.insert("SDL_VIDEO_DRIVER".to_string(), "x11".to_string());
+    }
+}
+
+/// Searches `$PATH` for the `gamemoderun` binary on Linux.
+pub fn find_gamemoderun_binary() -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join("gamemoderun");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Wraps a command invocation with `gamemoderun <program> <args...>`.
+pub fn wrap_command_with_gamemode(
+    gamemoderun: &Path,
+    program: &Path,
+    args: &[String],
+) -> (PathBuf, Vec<String>) {
+    let mut wrapped_args = Vec::with_capacity(args.len() + 1);
+    wrapped_args.push(program.to_string_lossy().into_owned());
+    wrapped_args.extend(args.iter().cloned());
+    (gamemoderun.to_path_buf(), wrapped_args)
+}
+
+#[cfg(windows)]
+fn apply_windows_process_tuning(child: &std::process::Child) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+
+    const PROCESS_POWER_THROTTLING: u32 = 4;
+    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
+    const PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION: u32 = 0x4;
+
+    #[repr(C)]
+    struct ProcessPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+
+    unsafe extern "system" {
+        fn SetPriorityClass(h_process: *mut std::ffi::c_void, dw_priority_class: u32) -> i32;
+        fn SetProcessInformation(
+            h_process: *mut std::ffi::c_void,
+            process_information_class: u32,
+            process_information: *const std::ffi::c_void,
+            process_information_size: u32,
+        ) -> i32;
+    }
+
+    let handle = child.as_raw_handle().cast::<std::ffi::c_void>();
+
+    // Explicitly apply ABOVE_NORMAL_PRIORITY_CLASS (never HIGH or REALTIME).
+    let prio_ok = unsafe { SetPriorityClass(handle, ABOVE_NORMAL_PRIORITY_CLASS) };
+    if prio_ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // Disable EcoQoS and timer resolution throttling (StateMask MUST be 0).
+    let full_state = ProcessPowerThrottlingState {
+        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        state_mask: 0,
+    };
+    let ok = unsafe {
+        SetProcessInformation(
+            handle,
+            PROCESS_POWER_THROTTLING,
+            (&raw const full_state).cast(),
+            std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+        )
+    };
+    if ok == 0 {
+        // Fallback for older Windows 10 builds that predate IGNORE_TIMER_RESOLUTION (0x4).
+        let fallback_state = ProcessPowerThrottlingState {
+            version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            state_mask: 0,
+        };
+        let fallback_ok = unsafe {
+            SetProcessInformation(
+                handle,
+                PROCESS_POWER_THROTTLING,
+                (&raw const fallback_state).cast(),
+                std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+            )
+        };
+        if fallback_ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_and_supervise(
     java_bin: &Path,
     args: &[String],
     game_dir: &Path,
     data_root: &Path,
     enable_sandbox: bool,
+    enable_gamemode: bool,
+    shared_pools: SharedPoolsConfig,
     env_vars: &BTreeMap<String, String>,
     log_file: &Path,
 ) -> Result<(i32, bool)> {
@@ -985,22 +1532,41 @@ fn spawn_and_supervise(
     let vulkan_error = Arc::new(AtomicBool::new(false));
 
     let effective_java_bin = prefer_javaw_on_windows(java_bin);
-    let sandbox_ctx = SandboxContext::from_env(game_dir, data_root);
+    let sandbox_ctx = SandboxContext::from_env_with_pools(game_dir, data_root, shared_pools);
     let prepared_cmd = prepare_sandbox_command(
         &sandbox_ctx,
         enable_sandbox,
         &effective_java_bin,
         args,
         env_vars,
-    );
+    )?;
     if let Some(ref note) = prepared_cmd.log_note {
         if let Ok(mut writer) = shared_log.lock() {
             let _ = writeln!(writer, "{note}");
         }
     }
 
-    let mut cmd = Command::new(&prepared_cmd.program);
-    cmd.args(&prepared_cmd.args)
+    #[allow(unused_mut)]
+    let (mut launch_program, mut launch_args) =
+        (prepared_cmd.program.clone(), prepared_cmd.args.clone());
+
+    #[cfg(target_os = "linux")]
+    if enable_gamemode {
+        if let Some(gamemoderun) = find_gamemoderun_binary() {
+            let (prog, wrapped) =
+                wrap_command_with_gamemode(&gamemoderun, &launch_program, &launch_args);
+            launch_program = prog;
+            launch_args = wrapped;
+            if let Ok(mut writer) = shared_log.lock() {
+                let _ = writeln!(writer, "[deostone] GameMode active (gamemoderun).");
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = enable_gamemode;
+
+    let mut cmd = Command::new(&launch_program);
+    cmd.args(&launch_args)
         .current_dir(game_dir)
         .envs(&prepared_cmd.env_overrides)
         .stdout(Stdio::piped())
@@ -1014,11 +1580,18 @@ fn spawn_and_supervise(
 
     let mut child = cmd.spawn().map_err(|e| {
         prepared_cmd.cleanup();
-        LaunchError::io(
-            format!("failed to spawn {}", prepared_cmd.program.display()),
-            e,
-        )
+        LaunchError::io(format!("failed to spawn {}", launch_program.display()), e)
     })?;
+
+    #[cfg(windows)]
+    if let Err(err) = apply_windows_process_tuning(&child) {
+        if let Ok(mut writer) = shared_log.lock() {
+            let _ = writeln!(
+                writer,
+                "[deostone] Warning: failed to apply Windows priority/power throttling tuning: {err}"
+            );
+        }
+    }
 
     #[cfg(windows)]
     let _job_guard = if enable_sandbox {
