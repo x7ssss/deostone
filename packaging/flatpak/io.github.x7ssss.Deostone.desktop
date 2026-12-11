@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Deostone
+Comment=Minimalist native Rust Minecraft launcher with hardware auto-tuning
+Exec=deostone-gui
+Icon=io.github.x7ssss.Deostone
+Type=Application
+Categories=Game;
+StartupWMClass=io.github.x7ssss.Deostone

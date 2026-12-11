@@ -2,6 +2,16 @@
 
 All notable changes to Deostone are documented in this file.
 
+## [1.2.0] - 2026-12-11
+
+### Added
+- **Linux Multi-Era Pre-Flight (Wayland, SDL3 & PipeWire)**: Added `linux_preflight.rs` with Unix `SIGPIPE` `SIG_DFL` `pre_exec` hygiene, `MC-312230` Wayland env scrubbing (`WAYLAND_DISPLAY` + `XDG_SESSION_TYPE=x11`), `<1.13` Wayland `xrandr` guard, system `libopenal.so.1` + `ALSOFT_DRIVERS` PipeWire routing with `~/.alsoftrc` override warnings, and a cached `bwrap` capability probe with hardlink/copy pool fallback.
+- **Scheduler Conflict Guard & API-Aware MangoHud**: Detects `/sys/kernel/sched_ext` and `ananicy-cpp` to suppress conflicting `gamemoderun` wrapping automatically, and applies API-aware MangoHud (`MANGOHUD=1` on Vulkan vs `mangohud --dlsym` on OpenGL).
+- **Explicit PCI Hybrid GPU Selector**: Enumerates GPUs via Flatpak-safe `/sys/class/drm/card*/device/` sysfs entries, exposes a multi-GPU-only **Preferred GPU** selector in the Tuning tab, and injects vendor/API-specific NVIDIA PRIME/Vulkan/Flatpak and Mesa `DRI_PRIME`/`MESA_VK_DEVICE_SELECT` environment variables.
+- **Btrfs/XFS `FICLONE` CoW Cloning**: Added probe-and-latch `copy_dir_cow` (`reflink-copy`) for zero-cost copy-on-write instance cloning and Shared Asset Pool fallbacks.
+- **Kernel-Verified GenZGC, THP & `MALLOC_ARENA_MAX`**: Tightened JDK-version-gated ZGC flags (`-XX:+ZGenerational` on JDK `21..=22` only, stripped on `>=23`), added `/sys/kernel/mm/transparent_hugepage/` sysfs guardrails for `-XX:+UseLargePages -XX:+UseTransparentHugePages`, and defaulted `MALLOC_ARENA_MAX=4` on Linux.
+- **Multi-Distro Linux Packaging**: Upgraded the Linux release pipeline to build glibc 2.35-compatible `.tar.gz`, `.deb` (`cargo-deb`), and `.rpm` (`cargo-generate-rpm`) packages inside `ubuntu:22.04` with `SHA256SUMS.txt` checksums, and added AUR (`deostone-bin`) and Flathub Flatpak (`io.github.x7ssss.Deostone`) packaging templates with Flatpak-aware `slint::set_xdg_app_id`.
+
 ## [1.1.0] - 2026-12-10
 
 ### Added

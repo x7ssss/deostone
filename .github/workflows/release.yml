@@ -88,39 +88,14 @@ jobs:
           name: bundled-mods
           path: bundled-mods/*.jar
 
-  package:
-    name: Build & Package (${{ matrix.target }})
+  package-windows:
+    name: Build & Package (windows-x64)
     needs: [test, build-mods]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: windows-x64
-            artifact: deostone-windows-x64.zip
-          - os: ubuntu-latest
-            target: linux-x64
-            artifact: deostone-linux-x64.tar.gz
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libxkbcommon-dev \
-            libwayland-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libgtk-3-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -139,7 +114,6 @@ jobs:
           path: bundled-mods
 
       - name: Package Windows archive
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/bundled-mods | Out-Null
@@ -151,28 +125,92 @@ jobs:
           Copy-Item LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath deostone-windows-x64.zip -Force
 
-      - name: Package Linux archive
-        if: runner.os == 'Linux'
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: deostone-windows-x64.zip
+
+  package-linux:
+    name: Build & Package (linux-x64, glibc 2.35)
+    needs: [test, build-mods]
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+
+    steps:
+      - name: Install Linux container build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgtk-3-dev \
+            libssl-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deb and cargo-generate-rpm
+        run: cargo install --locked cargo-deb cargo-generate-rpm
+
+      # Cargo release profile enables LTO + symbol stripping; do NOT run UPX or packers.
+      - name: Build release binaries
+        run: cargo build --release -p deostone-gui -p deostone-cli
+
+      - name: Download bundled client mods
+        uses: actions/download-artifact@v4
+        with:
+          name: bundled-mods
+          path: bundled-mods
+
+      - name: Package Linux tarball, .deb, and .rpm
         run: |
           mkdir -p dist/bundled-mods
           cp target/release/deostone-gui dist/
           cp target/release/deostone dist/
-          cp crates/deostone-gui/assets/deostone.png dist/
+          cp crates/deostone-gui/assets/deostone.png dist/deostone-gui.png
+          cp packaging/linux/deostone-gui.desktop dist/deostone-gui.desktop
           cp bundled-mods/*.jar dist/bundled-mods/
           cp README.md dist/
           cp PRIVACY.md dist/
           cp LICENSE dist/
           tar -czf deostone-linux-x64.tar.gz -C dist .
 
-      - name: Upload release archive artifact
+          cargo deb -p deostone-gui --no-build --no-strip -o deostone-linux-x64.deb
+          cargo generate-rpm -p crates/deostone-gui -o deostone-linux-x64.rpm
+
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
-          path: ${{ matrix.artifact }}
+          name: release-linux-x64
+          path: |
+            deostone-linux-x64.tar.gz
+            deostone-linux-x64.deb
+            deostone-linux-x64.rpm
 
   publish:
     name: Checksums & Publish Release
-    needs: [package]
+    needs: [package-windows, package-linux]
     runs-on: ubuntu-latest
 
     steps:
@@ -182,7 +220,7 @@ jobs:
           name: release-windows-x64
           path: release-assets
 
-      - name: Download Linux archive
+      - name: Download Linux packages
         uses: actions/download-artifact@v4
         with:
           name: release-linux-x64
@@ -191,7 +229,11 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
-          sha256sum deostone-windows-x64.zip deostone-linux-x64.tar.gz > SHA256SUMS.txt
+          sha256sum \
+            deostone-windows-x64.zip \
+            deostone-linux-x64.tar.gz \
+            deostone-linux-x64.deb \
+            deostone-linux-x64.rpm > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload SHA256SUMS.txt artifact
@@ -207,4 +249,6 @@ jobs:
           files: |
             release-assets/deostone-windows-x64.zip
             release-assets/deostone-linux-x64.tar.gz
+            release-assets/deostone-linux-x64.deb
+            release-assets/deostone-linux-x64.rpm
             release-assets/SHA256SUMS.txt

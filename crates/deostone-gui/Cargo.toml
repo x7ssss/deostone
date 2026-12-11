@@ -21,3 +21,36 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[package.metadata.deb]
+name = "deostone"
+maintainer = "x7sss <https://github.com/x7ssss/deostone>"
+copyright = "2026, x7sss"
+license-file = ["../../LICENSE", "0"]
+depends = "libxkbcommon0, libfontconfig1, libfreetype6"
+section = "games"
+priority = "optional"
+assets = [
+    ["target/release/deostone-gui", "usr/bin/deostone-gui", "755"],
+    ["target/release/deostone", "usr/bin/deostone", "755"],
+    ["../../packaging/linux/deostone-gui.desktop", "usr/share/applications/deostone-gui.desktop", "644"],
+    ["assets/deostone.png", "usr/share/icons/hicolor/256x256/apps/deostone-gui.png", "644"],
+    ["../../LICENSE", "usr/share/doc/deostone/LICENSE", "644"],
+    ["../../PRIVACY.md", "usr/share/doc/deostone/PRIVACY.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "deostone"
+assets = [
+    { source = "target/release/deostone-gui", dest = "/usr/bin/deostone-gui", mode = "0755" },
+    { source = "target/release/deostone", dest = "/usr/bin/deostone", mode = "0755" },
+    { source = "packaging/linux/deostone-gui.desktop", dest = "/usr/share/applications/deostone-gui.desktop", mode = "0644" },
+    { source = "crates/deostone-gui/assets/deostone.png", dest = "/usr/share/icons/hicolor/256x256/apps/deostone-gui.png", mode = "0644" },
+    { source = "LICENSE", dest = "/usr/share/doc/deostone/LICENSE", mode = "0644", doc = true },
+    { source = "PRIVACY.md", dest = "/usr/share/doc/deostone/PRIVACY.md", mode = "0644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+libxkbcommon = "*"
+fontconfig = "*"
+freetype = "*"

@@ -117,6 +117,8 @@ pub struct DeostoneConfig {
     pub enable_vram_guard: bool,
     #[serde(default = "default_true")]
     pub enable_gamemode: bool,
+    #[serde(default)]
+    pub enable_mangohud: bool,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
     #[serde(default)]
@@ -146,6 +148,7 @@ impl Default for DeostoneConfig {
             enable_sandbox: true,
             enable_vram_guard: true,
             enable_gamemode: true,
+            enable_mangohud: false,
             ui_scale: DEFAULT_UI_SCALE,
             settings_sync: SettingsSyncConfig::default(),
             shared_pools: SharedPoolsConfig::default(),

@@ -16,8 +16,14 @@
 
 ## Installation
 
-- **Windows (x64):** Download `deostone-windows-x64.zip` from [GitHub Releases](https://github.com/x7ssss/deostone/releases/latest), verify its hash against `SHA256SUMS.txt`, extract it, and run `deostone-gui.exe`.
-- **Linux (x64):** Download `deostone-linux-x64.tar.gz` from [GitHub Releases](https://github.com/x7ssss/deostone/releases/latest), verify its hash against `SHA256SUMS.txt`, extract it, and run `./deostone-gui`.
+All release artifacts are published on [GitHub Releases](https://github.com/x7ssss/deostone/releases/latest) alongside `SHA256SUMS.txt` for verification. Linux release binaries are built against glibc 2.35 for broad compatibility across Debian, Ubuntu LTS, Linux Mint, Fedora, and Arch-based distributions.
+
+- **Windows (x64):** Download `deostone-windows-x64.zip`, verify its SHA-256 hash against `SHA256SUMS.txt`, extract it, and run `deostone-gui.exe`.
+- **Linux Tarball (x64):** Download `deostone-linux-x64.tar.gz`, verify against `SHA256SUMS.txt`, extract it, and run `./deostone-gui`.
+- **Debian / Ubuntu / Mint (`.deb`):** Download `deostone-linux-x64.deb` and install with `sudo apt install ./deostone-linux-x64.deb`.
+- **Fedora / RHEL / openSUSE (`.rpm`):** Download `deostone-linux-x64.rpm` and install with `sudo dnf install ./deostone-linux-x64.rpm` (or `sudo zypper install ./deostone-linux-x64.rpm`).
+- **Arch Linux / AUR (`deostone-bin`):** Build and install using `packaging/aur/PKGBUILD` (or an AUR helper once published: `paru -S deostone-bin`).
+- **Flatpak:** Manifest and AppStream metadata for `io.github.x7ssss.Deostone` are provided in `packaging/flatpak/` (`flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.x7ssss.Deostone.yml`).
 - **Portable Mode:** By default, Deostone stores instances, runtimes, and configuration in `<local_data_dir>/deostone`. Create an empty `deostone.portable` file next to the executable, or pass `--portable`, to keep all data in the executable directory.
 - **Standalone CLI:** Use the `deostone` binary (`deostone-cli`) for headless hardware probing (`deostone probe`) and launching (`deostone launch --version 1.8.9 --username Player --profile performance`, with `--join <host[:port]>` and `--world <folder>` Quick Play flags).
 

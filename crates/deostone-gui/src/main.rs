@@ -12,26 +12,29 @@ use std::thread;
 use std::time::Duration;
 
 use deostone_launch::{
-    AccountKind, AccountsStore, AuthRefreshOutcome, BisectOutcome, BisectPhase,
+    AccountKind, AccountsStore, AlsoftDriver, AuthRefreshOutcome, BisectOutcome, BisectPhase,
     CAPE_HIDDEN_SENTINEL, CURSEFORGE_CONSOLE_URL, ContentKind, CrashDiagnosis, CrashFix,
-    CrashKind, CrashTier, CurseForgeSearchMod, DEFAULT_GITHUB_REPO_SLUG, DEFAULT_INSTANCE_ID,
+    CrashKind, CrashTier, CurseForgeSearchMod, DEFAULT_GITHUB_REPO_SLUG,
     DEFAULT_MAX_BACKUP_BYTES, DEFAULT_MAX_BACKUPS_PER_WORLD, DataLayout, DeostoneConfig,
-    FALLBACK_QUICK_PICK_VERSIONS, FabricModGraph, GraphicsApiOverride, InstalledMod,
+    DetectedLinuxGpu, FALLBACK_QUICK_PICK_VERSIONS, FabricModGraph, GraphicsApiOverride,
+    InstalledMod,
     InstanceMetadata, LaunchError,
     LaunchProfileKind, LaunchProgress, LaunchRequest, LaunchSpec, LaunchTimings, MigrationMode,
     MigrationPlan, ModLoader, ModMigrationBucket, ModOrigin, ModSelection, ModUpdateInfo,
-    ModrinthSearchHit, ProgressCallback, QuickPlayTarget, REMOTE_PACK_FILENAME, SavedAccount,
+    ModrinthSearchHit, PORTABLE_DATA_DIR, PORTABLE_MARKER_FILE, ProgressCallback, QuickPlayTarget,
+    REMOTE_PACK_FILENAME, SavedAccount,
     SettingsSyncConfig, SharedPoolsConfig,
     SkinPreviewRgba, SkinVariant, UpdateChannel, WorldVersionRelation, analyze_crash_logs, apply_crash_fix,
-    available_loaders_for_version, backup_instance_worlds, backup_single_world,
+    apply_unix_sigpipe_default, available_loaders_for_version, backup_instance_worlds,
+    backup_single_world,
     cancel_and_restore_bisect,
     check_github_release_update, check_instance_ram_safety,
     check_unified_mod_updates, clear_server_resource_pack_cache, clone_instance,
     complete_msa_to_minecraft, copy_screenshot_to_clipboard, create_backup, create_instance,
     curseforge_loader_type, delete_content_file, delete_instance, delete_screenshot, delete_skin,
-    detect_vulkan_shaders_active, effective_pinned_mod_keys,
+    detect_linux_runtime_state, detect_vulkan_shaders_active, effective_pinned_mod_keys,
     ensure_valid_minecraft_session_with_offline_fallback_blocking,
-    enumerate_quick_play_targets, execute_instance_migration, export_mrpack,
+    enumerate_linux_gpus, enumerate_quick_play_targets, execute_instance_migration, export_mrpack,
     export_smp_pack_manifest, export_smp_server_for_instance,
     fetch_and_cache_mojang_profile, fetch_quick_pick_versions, finish_bisect_keep_culprit_disabled,
     format_backup_bytes,
@@ -76,6 +79,11 @@ slint::slint! {
 
     export global Theme {
         in-out property <float> ui-scale: 1.15;
+    }
+
+    export struct GuiGpuOption {
+        id: string,
+        label: string,
     }
 
     export struct GuiInstalledMod {
@@ -251,10 +259,11 @@ slint::slint! {
         in-out property <bool> is-importing-mrpack: false;
 
         in property <[GuiInstance]> instances-list: [];
-        in-out property <string> selected-instance-id: "1.8.9-pvp";
-        in-out property <string> selected-instance-name: "1.8.9 PvP";
-        in-out property <string> selected-instance-version: "1.8.9";
-        in-out property <string> selected-instance-loader: "Ornithe";
+        in-out property <bool> has-instances: false;
+        in-out property <string> selected-instance-id: "";
+        in-out property <string> selected-instance-name: "";
+        in-out property <string> selected-instance-version: "";
+        in-out property <string> selected-instance-loader: "";
         in-out property <bool> show-new-instance-modal: false;
         in-out property <string> new-instance-name: "";
         in-out property <[string]> new-instance-quick-versions: ["26.4", "26.3", "1.21.11", "1.8.9"];
@@ -295,6 +304,13 @@ slint::slint! {
         in-out property <bool> enable-vram-guard: true;
         in-out property <bool> compact-object-headers: true;
         in-out property <bool> enable-gamemode: true;
+        in-out property <bool> enable-mangohud: false;
+        in-out property <string> alsoft-driver: "Auto";
+        in-out property <bool> has-multi-gpu: false;
+        in-out property <[GuiGpuOption]> gpu-options: [];
+        in-out property <string> gpu-preference: "Auto";
+        in-out property <string> gpu-preference-label: "Auto (System Default)";
+        in-out property <bool> gpu-dropdown-open: false;
         in-out property <bool> force-x11: false;
         in-out property <bool> is-linux: false;
         in-out property <string> retune-status: "";
@@ -411,7 +427,10 @@ slint::slint! {
         callback manage-vram-guard-toggled(bool);
         callback manage-compact-headers-toggled(bool);
         callback manage-gamemode-toggled(bool);
+        callback manage-mangohud-toggled(bool);
         callback manage-force-x11-toggled(bool);
+        callback manage-alsoft-driver-changed(string);
+        callback manage-gpu-preference-changed(string);
         callback manage-instance-sync-toggled(bool);
         callback manage-use-shared-pools-toggled(bool);
         callback quick-play-launch-clicked(bool, string);
@@ -612,6 +631,18 @@ slint::slint! {
                                 spacing: 2px;
                                 alignment: start;
 
+                                if !root.has-instances : Rectangle {
+                                    height: 44px * Theme.ui-scale;
+
+                                    Text {
+                                        x: 16px;
+                                        text: "No instances";
+                                        color: #63636A;
+                                        font-size: 12px * Theme.ui-scale;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
                                 for inst in root.instances-list : Rectangle {
                                     height: 48px * Theme.ui-scale;
                                     background: inst.id == root.selected-instance-id
@@ -746,7 +777,7 @@ slint::slint! {
                                     alignment: start;
 
                                     Text {
-                                        text: root.selected-instance-name;
+                                        text: root.has-instances ? root.selected-instance-name : "Deostone";
                                         color: #F4F4F5;
                                         font-size: 16px * Theme.ui-scale;
                                         font-weight: 600;
@@ -754,7 +785,7 @@ slint::slint! {
                                         overflow: elide;
                                     }
 
-                                    Text {
+                                    if root.has-instances : Text {
                                         text: root.selected-instance-version + " · " + root.selected-instance-loader;
                                         color: #8E8E93;
                                         font-size: 12px * Theme.ui-scale;
@@ -815,7 +846,7 @@ slint::slint! {
                                     }
 
                                     // Mods Tab
-                                    Rectangle {
+                                    if root.has-instances : Rectangle {
                                         width: 52px * Theme.ui-scale;
                                         height: 48px * Theme.ui-scale;
 
@@ -844,7 +875,7 @@ slint::slint! {
                                     }
 
                                     // Tuning Tab
-                                    Rectangle {
+                                    if root.has-instances : Rectangle {
                                         width: 58px * Theme.ui-scale;
                                         height: 48px * Theme.ui-scale;
 
@@ -914,7 +945,75 @@ slint::slint! {
                         // =====================================================
                         // Play View (active-tab == 0)
                         // =====================================================
-                        if root.active-tab == 0 : VerticalLayout {
+                        if root.active-tab == 0 && !root.has-instances : VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 14px;
+                            padding: 32px;
+
+                            Text {
+                                text: "No instances yet";
+                                color: #F4F4F5;
+                                font-size: 18px * Theme.ui-scale;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: "Create a Minecraft instance to get started.";
+                                color: #8E8E93;
+                                font-size: 13px * Theme.ui-scale;
+                                horizontal-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                padding-top: 6px;
+
+                                Rectangle {
+                                    width: 176px * Theme.ui-scale;
+                                    height: 38px * Theme.ui-scale;
+                                    background: empty-create-area.pressed
+                                        ? #A82E2E
+                                        : (empty-create-area.has-hover ? #D94646 : #C93B3B);
+                                    border-radius: 6px;
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 8px;
+
+                                        Path {
+                                            width: 12px;
+                                            height: 12px;
+                                            y: (parent.height - self.height) / 2;
+                                            viewbox-width: 16;
+                                            viewbox-height: 16;
+                                            stroke: #F4F4F5;
+                                            stroke-width: 2px;
+                                            fill: transparent;
+                                            commands: "M 8 3 L 8 13 M 3 8 L 13 8";
+                                        }
+
+                                        Text {
+                                            text: "Create Instance";
+                                            color: #F4F4F5;
+                                            font-size: 13px * Theme.ui-scale;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    empty-create-area := TouchArea {
+                                        clicked => {
+                                            root.new-instance-error = "";
+                                            root.show-new-instance-modal = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.active-tab == 0 && root.has-instances : VerticalLayout {
                             vertical-stretch: 1;
                             spacing: 0px;
 
@@ -3404,6 +3503,32 @@ slint::slint! {
                                 spacing: 0px;
                                 alignment: start;
 
+                                // Hardware & Linux runtime summary line
+                                Rectangle {
+                                    min-height: 36px * Theme.ui-scale;
+
+                                    HorizontalLayout {
+                                        padding-bottom: 10px;
+                                        alignment: start;
+
+                                        Text {
+                                            text: root.rescue-mode
+                                                ? (root.hardware-summary + " · " + root.rescue-badge-text)
+                                                : root.hardware-summary;
+                                            color: #8E8E93;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: #242429;
+                                    }
+                                }
+
                                 // Row 1: Garbage Collector
                                 Rectangle {
                                     min-height: 56px * Theme.ui-scale;
@@ -4261,6 +4386,271 @@ slint::slint! {
                                                     clicked => {
                                                         root.force-x11 = !root.force-x11;
                                                         root.manage-force-x11-toggled(root.force-x11);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: #242429;
+                                    }
+                                }
+
+                                if root.is-linux : Rectangle {
+                                    min-height: 56px * Theme.ui-scale;
+
+                                    HorizontalLayout {
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 12px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            alignment: center;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "Linux MangoHud";
+                                                color: #F4F4F5;
+                                                font-size: 13px * Theme.ui-scale;
+                                                font-weight: 500;
+                                            }
+
+                                            Text {
+                                                text: "API-aware overlay (Vulkan: MANGOHUD=1, OpenGL: mangohud --dlsym)";
+                                                color: #8E8E93;
+                                                font-size: 11px * Theme.ui-scale;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+
+                                            Rectangle {
+                                                width: 58px;
+                                                height: 30px * Theme.ui-scale;
+                                                background: root.enable-mangohud ? #231618 : (mh-area.has-hover ? #1F1F24 : #141417);
+                                                border-width: 1px;
+                                                border-color: root.enable-mangohud ? #C93B3B : #242429;
+                                                border-radius: 5px;
+
+                                                Text {
+                                                    text: root.enable-mangohud ? "ON" : "OFF";
+                                                    color: root.enable-mangohud ? #F4F4F5 : #8E8E93;
+                                                    font-size: 12px * Theme.ui-scale;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                mh-area := TouchArea {
+                                                    enabled: !root.is-launching;
+                                                    clicked => {
+                                                        root.enable-mangohud = !root.enable-mangohud;
+                                                        root.manage-mangohud-toggled(root.enable-mangohud);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: #242429;
+                                    }
+                                }
+
+                                if root.is-linux : Rectangle {
+                                    min-height: 56px * Theme.ui-scale;
+
+                                    HorizontalLayout {
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 12px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            alignment: center;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "OpenAL Audio Driver (ALSOFT_DRIVERS)";
+                                                color: #F4F4F5;
+                                                font-size: 13px * Theme.ui-scale;
+                                                font-weight: 500;
+                                            }
+
+                                            Text {
+                                                text: "Per-instance PipeWire/Pulse/ALSA backend override (Auto uses system default)";
+                                                color: #8E8E93;
+                                                font-size: 11px * Theme.ui-scale;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+
+                                                for drv in ["Auto", "pipewire", "pulse", "alsa"] : Rectangle {
+                                                    width: drv == "pipewire" ? 68px : 52px;
+                                                    height: 28px * Theme.ui-scale;
+                                                    background: root.alsoft-driver == drv ? #231618 : (alsoft-area.has-hover ? #1F1F24 : #141417);
+                                                    border-width: 1px;
+                                                    border-color: root.alsoft-driver == drv ? #C93B3B : #242429;
+                                                    border-radius: 5px;
+
+                                                    Text {
+                                                        text: drv;
+                                                        color: root.alsoft-driver == drv ? #F4F4F5 : #8E8E93;
+                                                        font-size: 11px * Theme.ui-scale;
+                                                        font-weight: root.alsoft-driver == drv ? 600 : 500;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    alsoft-area := TouchArea {
+                                                        enabled: !root.is-launching;
+                                                        clicked => {
+                                                            root.alsoft-driver = drv;
+                                                            root.manage-alsoft-driver-changed(drv);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: #242429;
+                                    }
+                                }
+
+                                // Explicit PCI-Targeted Hybrid GPU Selector (Linux multi-GPU only)
+                                if root.is-linux && root.has-multi-gpu : Rectangle {
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        padding-top: 8px;
+                                        padding-bottom: 10px;
+
+                                        HorizontalLayout {
+                                            spacing: 12px;
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                alignment: center;
+                                                spacing: 2px;
+
+                                                Text {
+                                                    text: "Preferred GPU (Hybrid Graphics)";
+                                                    color: #F4F4F5;
+                                                    font-size: 13px * Theme.ui-scale;
+                                                    font-weight: 500;
+                                                }
+
+                                                Text {
+                                                    text: "Explicit PCI-targeted OpenGL/Vulkan GPU override for this instance";
+                                                    color: #8E8E93;
+                                                    font-size: 11px * Theme.ui-scale;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+
+                                                Rectangle {
+                                                    min-width: 220px;
+                                                    height: 30px * Theme.ui-scale;
+                                                    background: gpu-dd-area.has-hover ? #1F1F24 : #141417;
+                                                    border-width: 1px;
+                                                    border-color: root.gpu-dropdown-open ? #C93B3B : #242429;
+                                                    border-radius: 5px;
+
+                                                    HorizontalLayout {
+                                                        padding-left: 10px;
+                                                        padding-right: 10px;
+                                                        spacing: 8px;
+
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            text: root.gpu-preference-label;
+                                                            color: #F4F4F5;
+                                                            font-size: 11px * Theme.ui-scale;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+
+                                                        Text {
+                                                            text: root.gpu-dropdown-open ? "▴" : "▾";
+                                                            color: #8E8E93;
+                                                            font-size: 11px * Theme.ui-scale;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+
+                                                    gpu-dd-area := TouchArea {
+                                                        enabled: !root.is-launching;
+                                                        clicked => {
+                                                            root.gpu-dropdown-open = !root.gpu-dropdown-open;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if root.gpu-dropdown-open : Rectangle {
+                                            background: #141417;
+                                            border-width: 1px;
+                                            border-color: #242429;
+                                            border-radius: 6px;
+
+                                            VerticalLayout {
+                                                padding: 4px;
+                                                spacing: 2px;
+
+                                                for opt in root.gpu-options : Rectangle {
+                                                    height: 28px * Theme.ui-scale;
+                                                    background: root.gpu-preference == opt.id ? #231618 : (gpu-opt-area.has-hover ? #1F1F24 : transparent);
+                                                    border-radius: 4px;
+
+                                                    Text {
+                                                        x: 10px;
+                                                        width: parent.width - 20px;
+                                                        height: 100%;
+                                                        text: opt.label;
+                                                        color: root.gpu-preference == opt.id ? #F4F4F5 : #A1A1AA;
+                                                        font-size: 11px * Theme.ui-scale;
+                                                        font-weight: root.gpu-preference == opt.id ? 600 : 500;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
+
+                                                    gpu-opt-area := TouchArea {
+                                                        enabled: !root.is-launching;
+                                                        clicked => {
+                                                            root.gpu-preference = opt.id;
+                                                            root.gpu-preference-label = opt.label;
+                                                            root.gpu-dropdown-open = false;
+                                                            root.manage-gpu-preference-changed(opt.id);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -7770,6 +8160,7 @@ enum AppMode {
         crash_instance: Option<String>,
         reopen_instance: Option<String>,
         crash_diagnosis_file: Option<PathBuf>,
+        portable: bool,
     },
     Supervise {
         spec_path: PathBuf,
@@ -7784,6 +8175,7 @@ fn parse_app_mode(args: &[String]) -> AppMode {
     let mut crash_instance: Option<String> = None;
     let mut reopen_instance: Option<String> = None;
     let mut crash_diagnosis_file: Option<PathBuf> = None;
+    let mut portable = false;
     let mut i = 0;
 
     while i < args.len() {
@@ -7810,6 +8202,9 @@ fn parse_app_mode(args: &[String]) -> AppMode {
             }
             "--vulkan-crash" => {
                 vulkan_crash = true;
+            }
+            "--portable" => {
+                portable = true;
             }
             "--crash-instance" => {
                 if let Some(inst) = args.get(i + 1) {
@@ -7841,6 +8236,7 @@ fn parse_app_mode(args: &[String]) -> AppMode {
         crash_instance,
         reopen_instance,
         crash_diagnosis_file,
+        portable,
     }
 }
 
@@ -7869,6 +8265,7 @@ fn main() {
             crash_instance,
             reopen_instance,
             crash_diagnosis_file,
+            portable,
         } => {
             if let Err(err) = run_gui(
                 crash_code,
@@ -7877,6 +8274,7 @@ fn main() {
                 crash_instance,
                 reopen_instance,
                 crash_diagnosis_file,
+                portable,
             ) {
                 eprintln!("deostone-gui error: {err}");
                 std::process::exit(1);
@@ -8002,8 +8400,22 @@ fn run_gui(
     crash_instance: Option<String>,
     reopen_instance: Option<String>,
     crash_diagnosis_file: Option<PathBuf>,
+    portable: bool,
 ) -> Result<(), slint::PlatformError> {
-    let layout = DataLayout::resolve(None).ok();
+    #[cfg(target_os = "linux")]
+    {
+        ensure_linux_desktop_integration(portable);
+        let _ = slint::set_xdg_app_id(linux_xdg_app_id());
+    }
+
+    let portable_override = if portable {
+        env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(PORTABLE_DATA_DIR)))
+    } else {
+        None
+    };
+    let layout = DataLayout::resolve(portable_override).ok();
     let saved_cfg = layout.as_ref().map(load_config).unwrap_or_default();
 
     let probe = probe_and_generate(ProfileConfig { jdk_major: 25 });
@@ -8011,7 +8423,16 @@ fn run_gui(
 
     let window = DeostoneWindow::new()?;
     window.set_window_icon(build_geometric_window_icon());
-    window.set_hardware_summary(SharedString::from(format_hardware_summary(&probe.hardware)));
+    #[allow(unused_mut)]
+    let mut hw_summary = format_hardware_summary(&probe.hardware);
+    #[cfg(target_os = "linux")]
+    {
+        let rt_summary = detect_linux_runtime_state().summary_line();
+        if !rt_summary.is_empty() {
+            hw_summary = format!("{hw_summary} | {rt_summary}");
+        }
+    }
+    window.set_hardware_summary(SharedString::from(hw_summary));
     window.set_jvm_summary(SharedString::from(format!(
         "heap: {}M-{}M",
         probe.jvm.xms_mb, probe.jvm.xmx_mb
@@ -8055,6 +8476,7 @@ fn run_gui(
     window.set_enable_sandbox(saved_cfg.enable_sandbox);
     window.set_enable_vram_guard(saved_cfg.enable_vram_guard);
     window.set_enable_gamemode(saved_cfg.enable_gamemode);
+    window.set_enable_mangohud(saved_cfg.enable_mangohud);
     let initial_ui_scale = normalize_ui_scale(saved_cfg.ui_scale);
     window.global::<Theme>().set_ui_scale(initial_ui_scale);
     window.set_ui_scale_value(initial_ui_scale);
@@ -8075,72 +8497,47 @@ fn run_gui(
     let instances = layout
         .as_ref()
         .and_then(|l| list_instances(l).ok())
-        .filter(|list| !list.is_empty())
-        .unwrap_or_else(|| {
-            vec![InstanceMetadata {
-                id: DEFAULT_INSTANCE_ID.to_string(),
-                name: "1.8.9 PvP".to_string(),
-                mc_version: "1.8.9".to_string(),
-                loader: ModLoader::Ornithe,
-                loader_version: None,
-                profile_preset: LaunchProfileKind::Performance,
-                force_opengl: false,
-                graphics_api_override: GraphicsApiOverride::Auto,
-                quick_play_server: None,
-                playtime_secs: 0,
-                locked_mods: Vec::new(),
-                update_channel: UpdateChannel::Release,
-                bundle_deostone_client: true,
-                compact_object_headers: true,
-                force_x11: false,
-                hardware_tuned: false,
-                sync_opt_out: false,
-                use_shared_pools: true,
-                heap_override_mb: None,
-                auto_backup_worlds: false,
-                max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
-                max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
-                skin_id: None,
-                cape_id: None,
-                remote_pack_url: None,
-                last_synced_pack_version: None,
-                created_at: String::new(),
-            }]
-        });
+        .unwrap_or_default();
 
-    let active_instance = crash_instance
-        .as_deref()
-        .or(reopen_instance.as_deref())
-        .and_then(|id| instances.iter().find(|i| i.id == id))
-        .or_else(|| {
-            saved_cfg
-                .selected_instance_id
-                .as_deref()
-                .and_then(|id| instances.iter().find(|i| i.id == id))
-        })
-        .or_else(|| instances.first())
-        .cloned()
-        .expect("instances list is non-empty");
+    let active_instance = select_initial_active_instance(
+        &instances,
+        crash_instance.as_deref(),
+        reopen_instance.as_deref(),
+        saved_cfg.selected_instance_id.as_deref(),
+    )
+    .unwrap_or_else(empty_placeholder_instance);
 
-    let default_log = layout
-        .as_ref()
-        .map(|l| {
-            active_instance
-                .instance_dir(l)
-                .join("logs")
-                .join("deostone-latest.log")
-        })
-        .unwrap_or_else(|| PathBuf::from("deostone-latest.log"));
+    let has_initial_instance = !instances.is_empty() && !active_instance.id.is_empty();
+
+    let default_log = if has_initial_instance {
+        layout
+            .as_ref()
+            .map(|l| {
+                active_instance
+                    .instance_dir(l)
+                    .join("logs")
+                    .join("deostone-latest.log")
+            })
+            .unwrap_or_else(|| PathBuf::from("deostone-latest.log"))
+    } else {
+        PathBuf::from("deostone-latest.log")
+    };
     let active_log_path = crash_log.unwrap_or(default_log);
 
-    let mods_dir = layout
-        .as_ref()
-        .map(|l| active_instance.mods_dir(l))
-        .unwrap_or_else(|| PathBuf::from(format!("instances/{}/mods", active_instance.id)));
+    let mods_dir = if has_initial_instance {
+        layout
+            .as_ref()
+            .map(|l| active_instance.mods_dir(l))
+            .unwrap_or_else(|| PathBuf::from(format!("instances/{}/mods", active_instance.id)))
+    } else {
+        PathBuf::new()
+    };
 
-    let active_inst_dir = layout
-        .as_ref()
-        .map(|l| active_instance.instance_dir(l));
+    let active_inst_dir = if has_initial_instance {
+        layout.as_ref().map(|l| active_instance.instance_dir(l))
+    } else {
+        None
+    };
 
     let tokio_rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -8156,9 +8553,29 @@ fn run_gui(
         accounts,
         vram_tier,
     )));
+    if let Ok(guard) = mod_state.lock() {
+        let has_multi = guard.detected_gpus.len() > 1;
+        window.set_has_multi_gpu(has_multi);
+        if has_multi {
+            let mut opts = Vec::with_capacity(guard.detected_gpus.len() + 1);
+            opts.push(GuiGpuOption {
+                id: SharedString::from("Auto"),
+                label: SharedString::from("Auto (System Default)"),
+            });
+            for gpu in &guard.detected_gpus {
+                opts.push(GuiGpuOption {
+                    id: SharedString::from(gpu.pci_slot.as_str()),
+                    label: SharedString::from(gpu.label.as_str()),
+                });
+            }
+            window.set_gpu_options(ModelRc::new(VecModel::from(opts)));
+        }
+    }
     apply_instances_to_window(&window, &mod_state, &tokio_rt);
     apply_accounts_to_window(&window, &mod_state);
-    refresh_mods_ui_async(&window, &mod_state, &tokio_rt, true);
+    if has_initial_instance {
+        refresh_mods_ui_async(&window, &mod_state, &tokio_rt, true);
+    }
 
     // Populate New Instance quick-pick versions immediately from cache (or offline fallback),
     // then asynchronously refresh from Mojang's version_manifest_v2.json on a background task.
@@ -8302,8 +8719,13 @@ fn run_gui(
         if let Ok(layout) = DataLayout::resolve(None) {
             let inst_id = state_open
                 .lock()
+                .ok()
+                .filter(|g| g.has_active_instance())
                 .map(|g| g.active_instance.id.clone())
-                .unwrap_or_else(|_| DEFAULT_INSTANCE_ID.to_string());
+                .unwrap_or_default();
+            if inst_id.is_empty() {
+                return;
+            }
             let instance_dir = layout.instance_dir(&inst_id);
             let _ = fs::create_dir_all(&instance_dir);
             if let Err(err) = open_path_native(&instance_dir) {
@@ -8458,8 +8880,13 @@ fn run_gui(
             };
             let inst_id = state_backup
                 .lock()
+                .ok()
+                .filter(|g| g.has_active_instance())
                 .map(|g| g.active_instance.id.clone())
-                .unwrap_or_else(|_| DEFAULT_INSTANCE_ID.to_string());
+                .unwrap_or_default();
+            if inst_id.is_empty() {
+                return;
+            }
             w.set_is_backing_up(true);
             w.set_manage_instance_error(SharedString::from(""));
             w.set_manage_import_status(SharedString::from("Creating backup (includes saves)..."));
@@ -8515,8 +8942,13 @@ fn run_gui(
             };
             let inst_id = state_restore
                 .lock()
+                .ok()
+                .filter(|g| g.has_active_instance())
                 .map(|g| g.active_instance.id.clone())
-                .unwrap_or_else(|_| DEFAULT_INSTANCE_ID.to_string());
+                .unwrap_or_default();
+            if inst_id.is_empty() {
+                return;
+            }
             let backups = match list_backups(&inst_id) {
                 Ok(list) => list,
                 Err(err) => {
@@ -8603,8 +9035,13 @@ fn run_gui(
             };
             let inst_id = state_cache
                 .lock()
+                .ok()
+                .filter(|g| g.has_active_instance())
                 .map(|g| g.active_instance.id.clone())
-                .unwrap_or_else(|_| DEFAULT_INSTANCE_ID.to_string());
+                .unwrap_or_default();
+            if inst_id.is_empty() {
+                return;
+            }
             match clear_server_resource_pack_cache(&inst_id) {
                 Ok(freed_mb) => {
                     w.set_manage_instance_error(SharedString::from(""));
@@ -8912,6 +9349,94 @@ fn run_gui(
                 }
             }
             w.set_compact_object_headers(enabled);
+        });
+    }
+
+    {
+        let weak_mh = window.as_weak();
+        let rt = Arc::clone(&tokio_rt);
+        window.on_manage_mangohud_toggled(move |_enabled| {
+            if let Some(w) = weak_mh.upgrade() {
+                persist_window_config_async(&w, &rt);
+            }
+        });
+    }
+
+    {
+        let weak_alsoft = window.as_weak();
+        let state = Arc::clone(&mod_state);
+        window.on_manage_alsoft_driver_changed(move |drv| {
+            let Some(w) = weak_alsoft.upgrade() else {
+                return;
+            };
+            let Ok(layout) = DataLayout::resolve(None) else {
+                return;
+            };
+            let parsed = AlsoftDriver::from_str_lossy(drv.as_str());
+            if let Ok(mut guard) = state.lock() {
+                if !guard.has_active_instance() {
+                    return;
+                }
+                guard.active_instance.alsoft_driver = parsed;
+                let inst_dir = guard.active_instance.instance_dir(&layout);
+                if let Err(err) = save_instance_metadata(&inst_dir, &guard.active_instance) {
+                    w.set_manage_instance_error(SharedString::from(err.to_string()));
+                    return;
+                }
+                let active_id = guard.active_instance.id.clone();
+                for item in &mut guard.instances {
+                    if item.id == active_id {
+                        item.alsoft_driver = parsed;
+                    }
+                }
+            }
+            w.set_alsoft_driver(SharedString::from(parsed.as_str()));
+        });
+    }
+
+    {
+        let weak_gpu = window.as_weak();
+        let state = Arc::clone(&mod_state);
+        window.on_manage_gpu_preference_changed(move |pref| {
+            let Some(w) = weak_gpu.upgrade() else {
+                return;
+            };
+            let Ok(layout) = DataLayout::resolve(None) else {
+                return;
+            };
+            let normalized = {
+                let t = pref.as_str().trim();
+                if t.is_empty() || t.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            };
+            let label = if let Ok(mut guard) = state.lock() {
+                if !guard.has_active_instance() {
+                    return;
+                }
+                guard.active_instance.gpu_preference = normalized.clone();
+                let inst_dir = guard.active_instance.instance_dir(&layout);
+                if let Err(err) = save_instance_metadata(&inst_dir, &guard.active_instance) {
+                    w.set_manage_instance_error(SharedString::from(err.to_string()));
+                    return;
+                }
+                let active_id = guard.active_instance.id.clone();
+                for item in &mut guard.instances {
+                    if item.id == active_id {
+                        item.gpu_preference = normalized.clone();
+                    }
+                }
+                gpu_preference_label(&guard.detected_gpus, normalized.as_deref())
+            } else {
+                "Auto (System Default)".to_string()
+            };
+            w.set_gpu_preference(SharedString::from(
+                normalized.as_deref().unwrap_or("Auto"),
+            ));
+            w.set_gpu_preference_label(SharedString::from(label));
+            w.set_gpu_dropdown_open(false);
         });
     }
 
@@ -10501,11 +11026,11 @@ fn run_gui(
                 return;
             };
             let active_id = match state.lock() {
-                Ok(g) => g.active_instance.id.clone(),
-                Err(_) => return,
+                Ok(g) if g.has_active_instance() => g.active_instance.id.clone(),
+                _ => return,
             };
             match delete_instance(&layout, &active_id) {
-                Ok(fallback) => {
+                Ok(Some(fallback)) => {
                     let fresh_list =
                         list_instances(&layout).unwrap_or_else(|_| vec![fallback.clone()]);
                     if let Ok(mut guard) = state.lock() {
@@ -10531,6 +11056,25 @@ fn run_gui(
                     apply_instances_to_window(&w, &state, &rt);
                     persist_window_config_async(&w, &rt);
                     refresh_mods_ui_async(&w, &state, &rt, true);
+                }
+                Ok(None) => {
+                    if let Ok(mut guard) = state.lock() {
+                        guard.invalidate_instance_cache(&active_id);
+                        guard.instances.clear();
+                        guard.mods_dir = PathBuf::new();
+                        guard.active_instance = empty_placeholder_instance();
+                        guard.installed.clear();
+                        guard.updates.clear();
+                        guard.search_hits.clear();
+                        guard.installed_project_ids.clear();
+                    }
+                    w.set_show_manage_instance_modal(false);
+                    w.set_manage_confirm_delete(false);
+                    w.set_manage_instance_error(SharedString::from(""));
+                    w.set_status_text(SharedString::from(""));
+                    w.set_is_error(false);
+                    apply_instances_to_window(&w, &state, &rt);
+                    persist_window_config_async(&w, &rt);
                 }
                 Err(err) => {
                     w.set_manage_instance_error(SharedString::from(err.to_string()));
@@ -12861,13 +13405,23 @@ fn open_url_in_browser(url: &str) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        let _ = spawn_xdg_open_sanitized(std::ffi::OsStr::new(url));
     }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn spawn_xdg_open_sanitized(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(target)
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD")
+        .env_remove("XDG_DATA_DIRS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    apply_unix_sigpipe_default(&mut cmd);
+    cmd.spawn()?;
+    Ok(())
 }
 
 struct WindowConfigSnapshot {
@@ -12880,6 +13434,7 @@ struct WindowConfigSnapshot {
     enable_sandbox: bool,
     enable_vram_guard: bool,
     enable_gamemode: bool,
+    enable_mangohud: bool,
     ui_scale: f32,
     sync_controls: bool,
     sync_video: bool,
@@ -12904,6 +13459,7 @@ impl WindowConfigSnapshot {
             enable_sandbox: w.get_enable_sandbox(),
             enable_vram_guard: w.get_enable_vram_guard(),
             enable_gamemode: w.get_enable_gamemode(),
+            enable_mangohud: w.get_enable_mangohud(),
             ui_scale: normalize_ui_scale(w.get_ui_scale_value()),
             sync_controls: w.get_sync_controls(),
             sync_video: w.get_sync_video(),
@@ -12946,6 +13502,7 @@ impl WindowConfigSnapshot {
             enable_sandbox: self.enable_sandbox,
             enable_vram_guard: self.enable_vram_guard,
             enable_gamemode: self.enable_gamemode,
+            enable_mangohud: self.enable_mangohud,
             ui_scale: self.ui_scale,
             settings_sync: SettingsSyncConfig {
                 sync_controls: self.sync_controls,
@@ -12959,7 +13516,8 @@ impl WindowConfigSnapshot {
                 share_shader_packs: self.share_shader_packs,
                 share_screenshots: self.share_screenshots,
             },
-            selected_instance_id: Some(self.selected_instance_id),
+            selected_instance_id: (!self.selected_instance_id.trim().is_empty())
+                .then_some(self.selected_instance_id),
             msa_client_id: existing.msa_client_id,
             update_repo: existing.update_repo,
             curseforge_api_key: existing.curseforge_api_key,
@@ -13030,38 +13588,16 @@ fn trigger_launch_flow_with_options(
 
     persist_window_config(w);
 
-    let active_inst = state_launch
+    let Some(active_inst) = state_launch
         .lock()
+        .ok()
+        .filter(|g| g.has_active_instance())
         .map(|g| g.active_instance.clone())
-        .unwrap_or_else(|_| InstanceMetadata {
-            id: DEFAULT_INSTANCE_ID.to_string(),
-            name: "1.8.9 PvP".to_string(),
-            mc_version: "1.8.9".to_string(),
-            loader: ModLoader::Ornithe,
-            loader_version: None,
-            profile_preset: LaunchProfileKind::Performance,
-            force_opengl: false,
-            graphics_api_override: GraphicsApiOverride::Auto,
-            quick_play_server: None,
-            playtime_secs: 0,
-            locked_mods: Vec::new(),
-            update_channel: UpdateChannel::Release,
-            bundle_deostone_client: true,
-            compact_object_headers: true,
-            force_x11: false,
-            hardware_tuned: false,
-            sync_opt_out: false,
-            use_shared_pools: true,
-            heap_override_mb: None,
-            auto_backup_worlds: false,
-            max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
-            max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
-            skin_id: None,
-            cape_id: None,
-            remote_pack_url: None,
-            last_synced_pack_version: None,
-            created_at: String::new(),
-        });
+    else {
+        w.set_new_instance_error(SharedString::from(""));
+        w.set_show_new_instance_modal(true);
+        return;
+    };
 
     let profile = if w.get_use_performance_profile() {
         LaunchProfileKind::Performance
@@ -13324,8 +13860,7 @@ fn open_path_native(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        Command::new("xdg-open").arg(dir).spawn()?;
-        Ok(())
+        spawn_xdg_open_sanitized(dir.as_os_str())
     }
 }
 
@@ -13348,8 +13883,7 @@ fn open_file_in_editor(file: &Path) -> std::io::Result<()> {
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        Command::new("xdg-open").arg(file).spawn()?;
-        Ok(())
+        spawn_xdg_open_sanitized(file.as_os_str())
     }
 }
 
@@ -13468,6 +14002,166 @@ struct CachedScreenshot {
     timestamp: String,
 }
 
+const EMBEDDED_DEOSTONE_PNG: &[u8] = include_bytes!("../assets/deostone.png");
+
+fn format_desktop_exec_path(exe_path: &Path) -> String {
+    let raw = exe_path.to_string_lossy();
+    let needs_quotes = raw.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')')
+    });
+    if needs_quotes {
+        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.into_owned()
+    }
+}
+
+fn render_linux_desktop_entry(exe_path: &Path) -> String {
+    let exec = format_desktop_exec_path(exe_path);
+    format!(
+        "[Desktop Entry]\n\
+         Name=Deostone\n\
+         Exec={exec}\n\
+         Icon=deostone-gui\n\
+         Type=Application\n\
+         Categories=Game;\n\
+         StartupWMClass=deostone-gui\n"
+    )
+}
+
+fn install_linux_desktop_integration_in_dir(
+    data_home: &Path,
+    exe_path: &Path,
+) -> std::io::Result<()> {
+    let icon_path = data_home
+        .join("icons")
+        .join("hicolor")
+        .join("256x256")
+        .join("apps")
+        .join("deostone-gui.png");
+    if let Some(parent) = icon_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let needs_icon_write = fs::read(&icon_path)
+        .map(|existing| existing != EMBEDDED_DEOSTONE_PNG)
+        .unwrap_or(true);
+    if needs_icon_write {
+        fs::write(&icon_path, EMBEDDED_DEOSTONE_PNG)?;
+    }
+
+    let desktop_path = data_home.join("applications").join("deostone-gui.desktop");
+    if let Some(parent) = desktop_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let desktop_content = render_linux_desktop_entry(exe_path);
+    let needs_desktop_write = fs::read_to_string(&desktop_path)
+        .map(|existing| existing != desktop_content)
+        .unwrap_or(true);
+    if needs_desktop_write {
+        fs::write(&desktop_path, desktop_content)?;
+    }
+
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_xdg_app_id_for_flatpak(is_flatpak: bool) -> &'static str {
+    if is_flatpak {
+        "io.github.x7ssss.Deostone"
+    } else {
+        "deostone-gui"
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_flatpak_sandbox() -> bool {
+    Path::new("/.flatpak-info").exists()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_xdg_app_id() -> &'static str {
+    linux_xdg_app_id_for_flatpak(is_flatpak_sandbox())
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_integration(portable: bool) {
+    if portable || is_flatpak_sandbox() {
+        return;
+    }
+    let Ok(exe_path) = env::current_exe() else {
+        return;
+    };
+    if exe_path
+        .parent()
+        .is_some_and(|dir| dir.join(PORTABLE_MARKER_FILE).exists())
+    {
+        return;
+    }
+    let Some(data_home) = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
+    else {
+        return;
+    };
+    let _ = install_linux_desktop_integration_in_dir(&data_home, &exe_path);
+}
+
+fn empty_placeholder_instance() -> InstanceMetadata {
+    InstanceMetadata {
+        id: String::new(),
+        name: String::new(),
+        mc_version: String::new(),
+        loader: ModLoader::Vanilla,
+        loader_version: None,
+        profile_preset: LaunchProfileKind::Performance,
+        force_opengl: false,
+        graphics_api_override: GraphicsApiOverride::Auto,
+        quick_play_server: None,
+        playtime_secs: 0,
+        locked_mods: Vec::new(),
+        update_channel: UpdateChannel::Release,
+        bundle_deostone_client: false,
+        compact_object_headers: true,
+        force_x11: false,
+        alsoft_driver: AlsoftDriver::Auto,
+        gpu_preference: None,
+        hardware_tuned: false,
+        sync_opt_out: false,
+        use_shared_pools: true,
+        heap_override_mb: None,
+        auto_backup_worlds: false,
+        max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
+        max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
+        skin_id: None,
+        cape_id: None,
+        remote_pack_url: None,
+        last_synced_pack_version: None,
+        created_at: String::new(),
+    }
+}
+
+fn select_initial_active_instance(
+    instances: &[InstanceMetadata],
+    crash_instance: Option<&str>,
+    reopen_instance: Option<&str>,
+    saved_selected_id: Option<&str>,
+) -> Option<InstanceMetadata> {
+    crash_instance
+        .or(reopen_instance)
+        .and_then(|id| instances.iter().find(|i| i.id == id))
+        .or_else(|| {
+            saved_selected_id.and_then(|id| instances.iter().find(|i| i.id == id))
+        })
+        .or_else(|| instances.first())
+        .cloned()
+}
+
 struct ModManagerState {
     mods_dir: PathBuf,
     content_kind: ContentKind,
@@ -13492,6 +14186,7 @@ struct ModManagerState {
     mod_id_map: HashMap<String, String>,
     origin_filter: i32,
     pending_offline_fallback: Option<SavedAccount>,
+    detected_gpus: Vec<DetectedLinuxGpu>,
 }
 
 impl ModManagerState {
@@ -13526,7 +14221,12 @@ impl ModManagerState {
             mod_id_map: HashMap::new(),
             origin_filter: 0,
             pending_offline_fallback: None,
+            detected_gpus: enumerate_linux_gpus(),
         }
+    }
+
+    fn has_active_instance(&self) -> bool {
+        !self.instances.is_empty() && !self.active_instance.id.is_empty()
     }
 
     fn invalidate_instance_cache(&mut self, instance_id: &str) {
@@ -13548,6 +14248,44 @@ impl ModManagerState {
 }
 
 fn apply_selected_instance_to_window(w: &DeostoneWindow, guard: &ModManagerState) {
+    let has_inst = guard.has_active_instance();
+    w.set_has_instances(has_inst);
+    if !has_inst {
+        w.set_selected_instance_id(SharedString::from(""));
+        w.set_selected_instance_name(SharedString::from(""));
+        w.set_selected_instance_version(SharedString::from(""));
+        w.set_selected_instance_loader(SharedString::from(""));
+        w.set_manage_graphics_api(SharedString::from("Auto"));
+        w.set_manage_quick_play_server(SharedString::from(""));
+        w.set_manage_playtime_text(SharedString::from("0m"));
+        w.set_manage_backup_status(SharedString::from(""));
+        w.set_manage_show_graphics_api(false);
+        w.set_manage_show_optifine_slot(false);
+        w.set_show_bundle_deostone_client(false);
+        w.set_bundle_deostone_client(false);
+        w.set_remote_pack_url(SharedString::from(""));
+        w.set_remote_pack_last_version(SharedString::from(""));
+        w.set_remote_pack_status(SharedString::from(""));
+        w.set_retune_status(SharedString::from(""));
+        w.set_bisect_active(false);
+        w.set_quick_play_has_resume(false);
+        w.set_quick_play_resume_label(SharedString::from(""));
+        w.set_quick_play_resume_target_id(SharedString::from(""));
+        w.set_quick_play_resume_is_world(false);
+        w.set_quick_play_worlds(ModelRc::new(VecModel::<GuiQuickPlayItem>::default()));
+        w.set_quick_play_servers(ModelRc::new(VecModel::<GuiQuickPlayItem>::default()));
+        w.set_installed_mods(ModelRc::new(VecModel::<GuiInstalledMod>::default()));
+        w.set_screenshots_list(ModelRc::new(VecModel::<GuiScreenshot>::default()));
+        w.set_show_manage_instance_modal(false);
+        w.set_show_upgrade_modal(false);
+        w.set_show_import_world_modal(false);
+        w.set_show_worlds_inspector_modal(false);
+        if w.get_active_tab() == 1 || w.get_active_tab() == 2 {
+            w.set_active_tab(0);
+        }
+        return;
+    }
+
     w.set_selected_instance_id(SharedString::from(guard.active_instance.id.clone()));
     w.set_selected_instance_name(SharedString::from(guard.active_instance.name.clone()));
     w.set_selected_instance_version(SharedString::from(guard.active_instance.mc_version.clone()));
@@ -13598,6 +14336,18 @@ fn apply_selected_instance_to_window(w: &DeostoneWindow, guard: &ModManagerState
     w.set_remote_pack_status(SharedString::from(""));
     w.set_compact_object_headers(guard.active_instance.compact_object_headers);
     w.set_force_x11(guard.active_instance.force_x11);
+    w.set_alsoft_driver(SharedString::from(guard.active_instance.alsoft_driver.as_str()));
+    let gpu_pref_str = guard
+        .active_instance
+        .gpu_preference
+        .as_deref()
+        .unwrap_or("Auto");
+    w.set_gpu_preference(SharedString::from(gpu_pref_str));
+    w.set_gpu_preference_label(SharedString::from(gpu_preference_label(
+        &guard.detected_gpus,
+        guard.active_instance.gpu_preference.as_deref(),
+    )));
+    w.set_gpu_dropdown_open(false);
     w.set_instance_sync_enabled(!guard.active_instance.sync_opt_out);
     w.set_instance_use_shared_pools(guard.active_instance.use_shared_pools);
     w.set_auto_backup_worlds(guard.active_instance.auto_backup_worlds);
@@ -13608,6 +14358,19 @@ fn apply_selected_instance_to_window(w: &DeostoneWindow, guard: &ModManagerState
     refresh_quick_play_and_world_backups_ui(w, &guard.active_instance);
     refresh_skin_and_cape_ui(w, &guard.active_instance);
     refresh_low_vram_warning(w, guard);
+}
+
+fn gpu_preference_label(gpus: &[DetectedLinuxGpu], pref: Option<&str>) -> String {
+    let Some(slot) = pref
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+    else {
+        return "Auto (System Default)".to_string();
+    };
+    gpus.iter()
+        .find(|g| g.pci_slot.eq_ignore_ascii_case(slot))
+        .map(|g| g.label.clone())
+        .unwrap_or_else(|| format!("Custom ({slot})"))
 }
 
 fn skin_preview_to_slint_image(preview: &SkinPreviewRgba) -> Image {
@@ -14069,9 +14832,15 @@ fn apply_instances_to_window(
         .collect();
     w.set_instances_list(ModelRc::new(VecModel::from(rows)));
     apply_selected_instance_to_window(w, &guard);
-    let active_id = guard.active_instance.id.clone();
+    let active_id = if guard.has_active_instance() {
+        Some(guard.active_instance.id.clone())
+    } else {
+        None
+    };
     drop(guard);
-    refresh_backup_status_async(w, state, rt, &active_id, false);
+    if let Some(active_id) = active_id {
+        refresh_backup_status_async(w, state, rt, &active_id, false);
+    }
 }
 
 fn refresh_backup_status_async(
@@ -14201,6 +14970,12 @@ fn refresh_mods_ui_async(
     let Ok(mut guard) = state.lock() else {
         return;
     };
+    if !guard.has_active_instance() {
+        drop(guard);
+        w.set_installed_mods(ModelRc::new(VecModel::<GuiInstalledMod>::default()));
+        w.set_screenshots_list(ModelRc::new(VecModel::<GuiScreenshot>::default()));
+        return;
+    }
     let active_id = guard.active_instance.id.clone();
     if w.get_active_content_kind() == 3 {
         if !force_refresh {
@@ -14693,6 +15468,19 @@ mod tests {
                 crash_instance: None,
                 reopen_instance: None,
                 crash_diagnosis_file: None,
+                portable: false,
+            }
+        );
+        assert_eq!(
+            parse_app_mode(&["--portable".to_string()]),
+            AppMode::Gui {
+                crash_code: None,
+                crash_log: None,
+                vulkan_crash: false,
+                crash_instance: None,
+                reopen_instance: None,
+                crash_diagnosis_file: None,
+                portable: true,
             }
         );
         assert_eq!(
@@ -14713,6 +15501,7 @@ mod tests {
                 crash_instance: None,
                 reopen_instance: Some("26.4-survival".to_string()),
                 crash_diagnosis_file: None,
+                portable: false,
             }
         );
         assert_eq!(
@@ -14734,8 +15523,65 @@ mod tests {
                 crash_instance: Some("26.4-survival".to_string()),
                 reopen_instance: None,
                 crash_diagnosis_file: Some(PathBuf::from("C:\\logs\\diag.json")),
+                portable: false,
             }
         );
+    }
+
+    #[test]
+    fn empty_instances_startup_state_has_no_active_instance() {
+        let selected = select_initial_active_instance(&[], None, None, Some("1.8.9-pvp"));
+        assert!(selected.is_none());
+
+        let state = ModManagerState::new(
+            PathBuf::new(),
+            empty_placeholder_instance(),
+            Vec::new(),
+            AccountsStore::default(),
+            VramTier::High8GbPlus,
+        );
+        assert!(!state.has_active_instance());
+    }
+
+    #[test]
+    fn linux_desktop_entry_and_icon_generation() {
+        let exe = Path::new("/opt/deostone/deostone-gui");
+        let desktop = render_linux_desktop_entry(exe);
+        assert!(desktop.contains("[Desktop Entry]\n"));
+        assert!(desktop.contains("Name=Deostone\n"));
+        assert!(desktop.contains("Exec=/opt/deostone/deostone-gui\n"));
+        assert!(desktop.contains("Icon=deostone-gui\n"));
+        assert!(desktop.contains("Type=Application\n"));
+        assert!(desktop.contains("Categories=Game;\n"));
+        assert!(desktop.contains("StartupWMClass=deostone-gui\n"));
+
+        let spaced_exe = Path::new("/home/user/My Games/deostone-gui");
+        let spaced_desktop = render_linux_desktop_entry(spaced_exe);
+        assert!(spaced_desktop.contains("Exec=\"/home/user/My Games/deostone-gui\"\n"));
+
+        let temp_root = env::temp_dir().join(format!(
+            "deostone_desktop_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        install_linux_desktop_integration_in_dir(&temp_root, exe).unwrap();
+
+        let icon_file = temp_root
+            .join("icons")
+            .join("hicolor")
+            .join("256x256")
+            .join("apps")
+            .join("deostone-gui.png");
+        let desktop_file = temp_root.join("applications").join("deostone-gui.desktop");
+        assert_eq!(fs::read(&icon_file).unwrap(), EMBEDDED_DEOSTONE_PNG);
+        assert_eq!(fs::read_to_string(&desktop_file).unwrap(), desktop);
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn linux_xdg_app_id_matches_flatpak_environment() {
+        assert_eq!(linux_xdg_app_id_for_flatpak(true), "io.github.x7ssss.Deostone");
+        assert_eq!(linux_xdg_app_id_for_flatpak(false), "deostone-gui");
     }
 
     #[test]

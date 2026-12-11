@@ -11,6 +11,7 @@ pub mod forge;
 pub mod instances;
 pub mod java;
 pub mod launcher;
+pub mod linux_preflight;
 pub mod manifest;
 pub mod migrator;
 pub mod mod_manager;
@@ -139,6 +140,18 @@ pub use launcher::{
     prepare_launch_spec, prepare_launch_spec_blocking, supervise_launch_spec,
     wrap_command_with_gamemode,
 };
+pub use linux_preflight::{
+    AlsoftDriver, DetectedLinuxGpu, LinuxRuntimeState, SYSTEM_OPENAL_PATHS, ThpSysfsConfig,
+    apply_linux_display_env, apply_linux_gpu_preference_env, apply_linux_malloc_arena_cap,
+    apply_linux_openal_args_and_env, apply_linux_thp_flags, apply_mangohud_plan,
+    apply_unix_sigpipe_default, apply_version_gated_zgc_flags, check_legacy_wayland_xrandr,
+    detect_ananicy_cpp_active, detect_linux_runtime_state, detect_system_openal_lib,
+    enumerate_linux_gpus, enumerate_linux_gpus_from_drm_dir, find_binary_on_path, is_bwrap_usable,
+    is_legacy_pre_1_13_mc_version, is_running_in_flatpak, is_vulkan_instance,
+    is_wayland_session_env, parse_sched_ext_info, parse_sysfs_bracketed_value,
+    probe_bwrap_capability, read_linux_thp_config, resolve_gamemode_plan, should_enable_thp,
+    user_alsoftrc_exists,
+};
 pub use mod_manager::{
     ContentKind, FABRIC_API_MODRINTH_ID, InstallModOutcome, InstalledMod, MOD_MANIFEST_FILE,
     MODRINTH_SEARCH_FACETS, MODRINTH_USER_AGENT, ModManifest, ModManifestEntry, ModOrigin,
@@ -214,11 +227,11 @@ pub use ornithe::{
     select_ornithe_loader_version,
 };
 pub use pools::{
-    LinkStrategy, PoolIndex, PoolIngestCacheEntry, PoolKind, PoolMaterializeReport,
+    CowCopyLatch, LinkStrategy, PoolIndex, PoolIngestCacheEntry, PoolKind, PoolMaterializeReport,
     PoolSessionGuard, PoolSyncReport, SAFE_DELETE_MAX_ATTEMPTS, SAFE_DELETE_RETRY_DELAY,
-    gc_unreferenced_blobs, has_active_child_processes, has_active_session_for_account,
-    ingest_zip_into_pool,
-    instance_shader_overlay_upper, instance_shader_overlay_work, is_poolable_zip_filename,
+    copy_dir_cow, copy_dir_cow_with_probe, gc_unreferenced_blobs, has_active_child_processes,
+    has_active_session_for_account, ingest_zip_into_pool, instance_shader_overlay_upper,
+    instance_shader_overlay_work, is_poolable_zip_filename, is_reflink_unsupported_error,
     load_pool_index, migrate_local_files_into_pool_no_overwrite, pool_active_sessions_dir,
     pool_blob_path, pool_blobs_dir, pool_index_path, pool_kind_dir, pool_root_dir,
     pool_screenshots_dir, prepare_instance_pools, safe_remove_instance_dir, save_pool_index,
@@ -247,7 +260,8 @@ pub use runtime::{
 };
 pub use sandbox::{
     PreparedSandboxCommand, SandboxContext, build_bwrap_args, build_bwrap_args_checked,
-    build_seatbelt_profile, build_windows_sandbox_env, find_bwrap_binary, prepare_sandbox_command,
+    build_seatbelt_profile, build_windows_sandbox_env, find_bwrap_binary,
+    prepare_linux_sandbox_command, prepare_sandbox_command,
 };
 pub use remote_pack::{
     ConfigOverwritePolicy, ExportPackReport, REMOTE_PACK_FILENAME, RemotePackConfig,

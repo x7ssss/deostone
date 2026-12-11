@@ -291,6 +291,49 @@ pub fn build_windows_sandbox_env(
     env_map
 }
 
+/// Pure helper for Linux `bwrap` command resolution given a detected binary path and
+/// capability probe result (`bwrap --ro-bind / / true`).
+pub fn prepare_linux_sandbox_command(
+    ctx: &SandboxContext,
+    bwrap_bin: Option<PathBuf>,
+    bwrap_usable: bool,
+    java_bin: &Path,
+    java_args: &[String],
+    base_env: &BTreeMap<String, String>,
+) -> Result<PreparedSandboxCommand> {
+    if let Some(bwrap) = bwrap_bin {
+        if bwrap_usable {
+            let args = build_bwrap_args_checked(ctx, java_bin, java_args)?;
+            return Ok(PreparedSandboxCommand {
+                program: bwrap,
+                args,
+                env_overrides: base_env.clone(),
+                log_note: Some("[deostone] Process sandbox active (bubblewrap).".to_string()),
+                seatbelt_profile_file: None,
+            });
+        }
+        return Ok(PreparedSandboxCommand {
+            program: java_bin.to_path_buf(),
+            args: java_args.to_vec(),
+            env_overrides: base_env.clone(),
+            log_note: Some(
+                "[deostone] bwrap capability probe failed (userns restricted or Flatpak); falling back to unsandboxed launch with hardlink/copy pools."
+                    .to_string(),
+            ),
+            seatbelt_profile_file: None,
+        });
+    }
+    Ok(PreparedSandboxCommand {
+        program: java_bin.to_path_buf(),
+        args: java_args.to_vec(),
+        env_overrides: base_env.clone(),
+        log_note: Some(
+            "[deostone] bwrap not found on PATH; falling back to unsandboxed launch.".to_string(),
+        ),
+        seatbelt_profile_file: None,
+    })
+}
+
 /// Wraps the Java launch command in the platform-native sandbox when `enable_sandbox` is `true`.
 pub fn prepare_sandbox_command(
     ctx: &SandboxContext,
@@ -311,26 +354,11 @@ pub fn prepare_sandbox_command(
 
     #[cfg(target_os = "linux")]
     {
-        if let Some(bwrap) = find_bwrap_binary() {
-            let args = build_bwrap_args_checked(ctx, java_bin, java_args)?;
-            return Ok(PreparedSandboxCommand {
-                program: bwrap,
-                args,
-                env_overrides: base_env.clone(),
-                log_note: Some("[deostone] Process sandbox active (bubblewrap).".to_string()),
-                seatbelt_profile_file: None,
-            });
-        }
-        return Ok(PreparedSandboxCommand {
-            program: java_bin.to_path_buf(),
-            args: java_args.to_vec(),
-            env_overrides: base_env.clone(),
-            log_note: Some(
-                "[deostone] bwrap not found on PATH; falling back to unsandboxed launch."
-                    .to_string(),
-            ),
-            seatbelt_profile_file: None,
-        });
+        let bwrap = find_bwrap_binary();
+        let usable = bwrap
+            .as_ref()
+            .is_some_and(|_| crate::linux_preflight::is_bwrap_usable());
+        return prepare_linux_sandbox_command(ctx, bwrap, usable, java_bin, java_args, base_env);
     }
 
     #[cfg(target_os = "macos")]

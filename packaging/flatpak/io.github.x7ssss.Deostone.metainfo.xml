@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.x7ssss.Deostone</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Deostone</name>
+  <summary>Minimalist native Rust Minecraft launcher with hardware auto-tuning</summary>
+  <developer id="io.github.x7ssss">
+    <name>x7sss</name>
+  </developer>
+  <description>
+    <p>
+      Deostone is a split-process native Rust Minecraft launcher with zero telemetry,
+      zero ads, and zero WebView bloat. It renders its desktop interface in software
+      (0 MB VRAM) and exits into a headless supervisor before Minecraft starts so the OS
+      reclaims all launcher memory.
+    </p>
+    <p>
+      Features include hardware-aware JVM and OpenGL/Vulkan auto-tuning, Linux Wayland/SDL3
+      and PipeWire pre-flight checks, hybrid GPU PCI selection, Btrfs/XFS copy-on-write
+      instance cloning, unified Modrinth and CurseForge mod management, cross-instance
+      settings sync, and an offline crash analyzer.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.x7ssss.Deostone.desktop</launchable>
+  <url type="homepage">https://github.com/x7ssss/deostone</url>
+  <url type="bugtracker">https://github.com/x7ssss/deostone/issues</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.2.0" date="2026-12-11">
+      <description>
+        <p>
+          Added Linux multi-era pre-flight (Wayland/SDL3/PipeWire, ananicy-cpp and sched_ext
+          conflict guard, Vulkan-aware MangoHud), explicit PCI hybrid GPU selector, Btrfs/XFS
+          FICLONE copy-on-write cloning, kernel-verified GenZGC and THP guardrails, and
+          multi-distro Linux packaging (.tar.gz, .deb, .rpm, AUR, and Flatpak).
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

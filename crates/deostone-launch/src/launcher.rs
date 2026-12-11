@@ -172,6 +172,10 @@ pub struct LaunchSpec {
     pub vulkan_watchdog_eligible: bool,
     pub log_file: PathBuf,
     pub env_vars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env_removals: Vec<String>,
+    #[serde(default)]
+    pub preflight_notes: Vec<String>,
     pub jvm_flags: Vec<String>,
     #[serde(default)]
     pub modern_jvm_args: Vec<String>,
@@ -193,6 +197,8 @@ pub struct LaunchSpec {
     pub enable_sandbox: bool,
     #[serde(default = "default_true_bool")]
     pub enable_gamemode: bool,
+    #[serde(default)]
+    pub enable_mangohud: bool,
     #[serde(default)]
     pub force_x11: bool,
     #[serde(default)]
@@ -709,10 +715,15 @@ pub async fn prepare_launch_spec(
         &req.version,
         compact_object_headers,
     );
+    crate::linux_preflight::apply_version_gated_zgc_flags(
+        &mut sanitized_jvm_flags,
+        java.major_version,
+    );
     if let Some(override_mb) = instance_meta.as_ref().and_then(|m| m.heap_override_mb) {
         apply_heap_override_mb(&mut sanitized_jvm_flags, override_mb);
     }
-    let jvm_flags =
+    #[allow(unused_mut)]
+    let mut jvm_flags =
         filter_supported_jvm_flags_cached(&layout, &java.executable, sanitized_jvm_flags);
 
     // Pre-launch mod integrity scan before options merge / launch handoff
@@ -912,8 +923,76 @@ pub async fn prepare_launch_spec(
 
     #[allow(unused_mut)]
     let mut env_vars = probe_profile.env_vars;
+    #[allow(unused_mut)]
+    let mut env_removals: Vec<String> = Vec::new();
+    #[allow(unused_mut)]
+    let mut preflight_notes: Vec<String> = Vec::new();
     #[cfg(target_os = "linux")]
-    apply_linux_launch_env(&mut env_vars, effective_force_x11);
+    {
+        let wayland_session = crate::linux_preflight::is_wayland_session_env();
+        let has_xrandr = crate::linux_preflight::find_binary_on_path("xrandr").is_some();
+        crate::linux_preflight::check_legacy_wayland_xrandr(
+            &req.version,
+            wayland_session,
+            has_xrandr,
+        )?;
+        let force_opengl_effective = graphics_backend == Some(GraphicsBackend::Opengl)
+            || instance_meta.as_ref().is_some_and(|m| {
+                m.force_opengl || m.graphics_api_override == GraphicsApiOverride::OpenGL
+            });
+        crate::linux_preflight::apply_linux_display_env(
+            &mut env_vars,
+            &mut env_removals,
+            effective_force_x11,
+            force_opengl_effective,
+            wayland_session,
+        );
+        let system_openal = crate::linux_preflight::detect_system_openal_lib();
+        let alsoft_driver = instance_meta
+            .as_ref()
+            .map(|m| m.alsoft_driver)
+            .unwrap_or_default();
+        let alsoftrc_exists = crate::linux_preflight::user_alsoftrc_exists();
+        if let Some(note) = crate::linux_preflight::apply_linux_openal_args_and_env(
+            &mut jvm_flags,
+            &mut env_vars,
+            system_openal.as_deref(),
+            alsoft_driver,
+            alsoftrc_exists,
+        ) {
+            preflight_notes.push(note);
+        }
+        let thp_cfg = crate::linux_preflight::read_linux_thp_config();
+        if crate::linux_preflight::apply_linux_thp_flags(&mut jvm_flags, &thp_cfg) {
+            preflight_notes.push(
+                "[deostone] Transparent Huge Pages verified safe (-XX:+UseLargePages -XX:+UseTransparentHugePages)."
+                    .to_string(),
+            );
+        }
+        let host_malloc_arena_set = std::env::var_os("MALLOC_ARENA_MAX").is_some();
+        crate::linux_preflight::apply_linux_malloc_arena_cap(&mut env_vars, host_malloc_arena_set);
+        let gpu_pref = instance_meta
+            .as_ref()
+            .and_then(|m| m.gpu_preference.as_deref());
+        if gpu_pref.is_some() {
+            let detected_gpus = crate::linux_preflight::enumerate_linux_gpus();
+            let is_vulkan = crate::linux_preflight::is_vulkan_instance(
+                graphics_backend,
+                &instance_dir.join("mods"),
+            );
+            let in_flatpak = crate::linux_preflight::is_running_in_flatpak();
+            if let Some(note) = crate::linux_preflight::apply_linux_gpu_preference_env(
+                gpu_pref,
+                &detected_gpus,
+                is_vulkan,
+                in_flatpak,
+                &mut env_vars,
+                &mut env_removals,
+            ) {
+                preflight_notes.push(note);
+            }
+        }
+    }
 
     let version_name = prepared.version_json.id.clone();
     Ok(LaunchSpec {
@@ -932,6 +1011,8 @@ pub async fn prepare_launch_spec(
         vulkan_watchdog_eligible,
         log_file,
         env_vars,
+        env_removals,
+        preflight_notes,
         jvm_flags,
         modern_jvm_args: prepared.modern_jvm_args,
         extra_jvm_args: prepared.extra_jvm_args,
@@ -947,6 +1028,7 @@ pub async fn prepare_launch_spec(
         auto_copy_screenshots: cfg.auto_copy_screenshots,
         enable_sandbox: cfg.enable_sandbox,
         enable_gamemode: cfg.enable_gamemode,
+        enable_mangohud: cfg.enable_mangohud,
         force_x11: effective_force_x11,
         mc_version: req.version.clone(),
         sync_opt_out,
@@ -1008,8 +1090,12 @@ pub fn supervise_launch_spec(
         &data_root_buf,
         spec.enable_sandbox,
         spec.enable_gamemode,
+        spec.enable_mangohud,
+        spec.graphics_backend,
         spec.shared_pools,
         &spec.env_vars,
+        &spec.env_removals,
+        &spec.preflight_notes,
         &spec.log_file,
     )?;
     let game_session_ms = session_start.elapsed().as_millis() as u64;
@@ -1517,8 +1603,12 @@ fn spawn_and_supervise(
     data_root: &Path,
     enable_sandbox: bool,
     enable_gamemode: bool,
+    enable_mangohud: bool,
+    graphics_backend: Option<GraphicsBackend>,
     shared_pools: SharedPoolsConfig,
     env_vars: &BTreeMap<String, String>,
+    env_removals: &[String],
+    preflight_notes: &[String],
     log_file: &Path,
 ) -> Result<(i32, bool)> {
     if let Some(parent) = log_file.parent() {
@@ -1530,6 +1620,14 @@ fn spawn_and_supervise(
         .map_err(|e| LaunchError::io(format!("failed to create {}", log_file.display()), e))?;
     let shared_log = Arc::new(Mutex::new(BufWriter::new(file)));
     let vulkan_error = Arc::new(AtomicBool::new(false));
+
+    if !preflight_notes.is_empty() {
+        if let Ok(mut writer) = shared_log.lock() {
+            for note in preflight_notes {
+                let _ = writeln!(writer, "{note}");
+            }
+        }
+    }
 
     let effective_java_bin = prefer_javaw_on_windows(java_bin);
     let sandbox_ctx = SandboxContext::from_env_with_pools(game_dir, data_root, shared_pools);
@@ -1547,30 +1645,69 @@ fn spawn_and_supervise(
     }
 
     #[allow(unused_mut)]
-    let (mut launch_program, mut launch_args) =
-        (prepared_cmd.program.clone(), prepared_cmd.args.clone());
+    let (mut launch_program, mut launch_args, mut launch_env) = (
+        prepared_cmd.program.clone(),
+        prepared_cmd.args.clone(),
+        prepared_cmd.env_overrides.clone(),
+    );
 
     #[cfg(target_os = "linux")]
-    if enable_gamemode {
-        if let Some(gamemoderun) = find_gamemoderun_binary() {
+    {
+        if enable_mangohud {
+            let vulkan_active = crate::linux_preflight::is_vulkan_instance(
+                graphics_backend,
+                &game_dir.join("mods"),
+            );
+            let mangohud_bin = crate::linux_preflight::find_binary_on_path("mangohud");
+            let (prog, mh_args, mh_note) = crate::linux_preflight::apply_mangohud_plan(
+                true,
+                vulkan_active,
+                mangohud_bin.as_deref(),
+                launch_program,
+                launch_args,
+                &mut launch_env,
+            );
+            launch_program = prog;
+            launch_args = mh_args;
+            if let Some(note) = mh_note {
+                if let Ok(mut writer) = shared_log.lock() {
+                    let _ = writeln!(writer, "{note}");
+                }
+            }
+        }
+
+        let ananicy_active = crate::linux_preflight::detect_ananicy_cpp_active();
+        let gm_bin = find_gamemoderun_binary();
+        let (gm_selected, gm_note) = crate::linux_preflight::resolve_gamemode_plan(
+            enable_gamemode,
+            ananicy_active,
+            gm_bin.as_deref(),
+        );
+        if let Some(gamemoderun) = gm_selected {
             let (prog, wrapped) =
                 wrap_command_with_gamemode(&gamemoderun, &launch_program, &launch_args);
             launch_program = prog;
             launch_args = wrapped;
+        }
+        if let Some(note) = gm_note {
             if let Ok(mut writer) = shared_log.lock() {
-                let _ = writeln!(writer, "[deostone] GameMode active (gamemoderun).");
+                let _ = writeln!(writer, "{note}");
             }
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = enable_gamemode;
+    let _ = (enable_gamemode, enable_mangohud, graphics_backend);
 
     let mut cmd = Command::new(&launch_program);
     cmd.args(&launch_args)
         .current_dir(game_dir)
-        .envs(&prepared_cmd.env_overrides)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for key in env_removals {
+        cmd.env_remove(key);
+    }
+    cmd.envs(&launch_env);
+    crate::linux_preflight::apply_unix_sigpipe_default(&mut cmd);
 
     #[cfg(windows)]
     {

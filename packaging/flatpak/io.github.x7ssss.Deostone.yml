@@ -1,0 +1,42 @@
+id: io.github.x7ssss.Deostone
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: deostone-gui
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=com.feralinteractive.GameMode
+  - --talk-name=org.freedesktop.UPower.PowerProfiles
+  - --filesystem=xdg-config/MangoHud:ro
+
+modules:
+  - name: deostone
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/deostone/cargo
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml
+      - cargo --offline build --release -p deostone-gui -p deostone-cli
+      - install -Dm755 target/release/deostone-gui /app/bin/deostone-gui
+      - install -Dm755 target/release/deostone /app/bin/deostone
+      - install -Dm644 packaging/flatpak/io.github.x7ssss.Deostone.desktop /app/share/applications/io.github.x7ssss.Deostone.desktop
+      - install -Dm644 packaging/flatpak/io.github.x7ssss.Deostone.metainfo.xml /app/share/metainfo/io.github.x7ssss.Deostone.metainfo.xml
+      - install -Dm644 crates/deostone-gui/assets/deostone.png /app/share/icons/hicolor/256x256/apps/io.github.x7ssss.Deostone.png
+      - install -Dm644 LICENSE /app/share/licenses/deostone/LICENSE
+      - install -Dm644 PRIVACY.md /app/share/doc/deostone/PRIVACY.md
+    sources:
+      - type: git
+        url: https://github.com/x7ssss/deostone.git
+        tag: v1.2.0
+      # For Flathub offline builds, generate and include cargo-sources.json via:
+      #   flatpak-cargo-generator Cargo.lock -o packaging/flatpak/cargo-sources.json
+      # - cargo-sources.json

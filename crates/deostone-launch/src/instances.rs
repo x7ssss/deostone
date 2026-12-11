@@ -189,6 +189,10 @@ struct InstanceMetadataSerde {
     #[serde(default)]
     force_x11: bool,
     #[serde(default)]
+    alsoft_driver: crate::linux_preflight::AlsoftDriver,
+    #[serde(default)]
+    gpu_preference: Option<String>,
+    #[serde(default)]
     hardware_tuned: bool,
     #[serde(default)]
     sync_opt_out: bool,
@@ -241,6 +245,10 @@ pub struct InstanceMetadata {
     #[serde(default)]
     pub force_x11: bool,
     #[serde(default)]
+    pub alsoft_driver: crate::linux_preflight::AlsoftDriver,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_preference: Option<String>,
+    #[serde(default)]
     pub hardware_tuned: bool,
     #[serde(default)]
     pub sync_opt_out: bool,
@@ -288,6 +296,15 @@ impl From<InstanceMetadataSerde> for InstanceMetadata {
             bundle_deostone_client,
             compact_object_headers: raw.compact_object_headers,
             force_x11: raw.force_x11,
+            alsoft_driver: raw.alsoft_driver,
+            gpu_preference: raw.gpu_preference.and_then(|s| {
+                let t = s.trim();
+                if t.is_empty() || t.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }),
             hardware_tuned: raw.hardware_tuned,
             sync_opt_out: raw.sync_opt_out,
             use_shared_pools: raw.use_shared_pools,
@@ -485,8 +502,8 @@ pub fn find_optifine_mod_jar(instance_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Auto-migrates `<data_dir>/instances/1.8.9` (if present without `instance.json`) into the
-/// default `"1.8.9-pvp"` instance, ensures at least the default `"1.8.9-pvp"` instance exists,
-/// and returns all registered instances sorted cleanly.
+/// `"1.8.9-pvp"` instance and returns all registered instances sorted cleanly.
+/// Returns an empty list if no instances exist yet.
 pub fn list_instances(layout: &DataLayout) -> Result<Vec<InstanceMetadata>> {
     ensure_default_and_migrate(layout)?;
 
@@ -538,7 +555,6 @@ pub fn ensure_default_and_migrate(layout: &DataLayout) -> Result<()> {
 
     let legacy_dir = layout.instance_dir("1.8.9");
     let default_dir = layout.instance_dir(DEFAULT_INSTANCE_ID);
-    let default_meta = instance_meta_path(&default_dir);
 
     // Auto-migrate legacy `instances/1.8.9` if it exists without `instance.json`.
     if legacy_dir.is_dir() && !instance_meta_path(&legacy_dir).exists() && !default_dir.exists() {
@@ -568,6 +584,8 @@ pub fn ensure_default_and_migrate(layout: &DataLayout) -> Result<()> {
             bundle_deostone_client: supports_bundled_deostone_client("1.8.9", ModLoader::Ornithe),
             compact_object_headers: true,
             force_x11: false,
+            alsoft_driver: crate::linux_preflight::AlsoftDriver::Auto,
+            gpu_preference: None,
             hardware_tuned: false,
             sync_opt_out: false,
             use_shared_pools: true,
@@ -583,55 +601,6 @@ pub fn ensure_default_and_migrate(layout: &DataLayout) -> Result<()> {
         };
         save_instance_metadata(&default_dir, &meta)?;
         return Ok(());
-    }
-
-    // Ensure at least one instance exists on first launch.
-    let has_any_instance = fs::read_dir(&instances_root)
-        .ok()
-        .is_some_and(|entries| {
-            entries.flatten().any(|e| {
-                let p = e.path();
-                p.is_dir() && instance_meta_path(&p).is_file()
-            })
-        });
-
-    if !has_any_instance && !default_meta.exists() {
-        fs::create_dir_all(&default_dir).map_err(|e| {
-            LaunchError::io(
-                format!("failed to create default instance {}", default_dir.display()),
-                e,
-            )
-        })?;
-        let meta = InstanceMetadata {
-            id: DEFAULT_INSTANCE_ID.to_string(),
-            name: "1.8.9 PvP".to_string(),
-            mc_version: "1.8.9".to_string(),
-            loader: ModLoader::Ornithe,
-            loader_version: None,
-            profile_preset: LaunchProfileKind::Performance,
-            force_opengl: false,
-            graphics_api_override: GraphicsApiOverride::Auto,
-            quick_play_server: None,
-            playtime_secs: 0,
-            locked_mods: Vec::new(),
-            update_channel: UpdateChannel::Release,
-            bundle_deostone_client: supports_bundled_deostone_client("1.8.9", ModLoader::Ornithe),
-            compact_object_headers: true,
-            force_x11: false,
-            hardware_tuned: false,
-            sync_opt_out: false,
-            use_shared_pools: true,
-            heap_override_mb: None,
-            auto_backup_worlds: false,
-            max_backups_per_world: DEFAULT_MAX_BACKUPS_PER_WORLD,
-            max_backup_bytes: DEFAULT_MAX_BACKUP_BYTES,
-            skin_id: None,
-            cape_id: None,
-            remote_pack_url: None,
-            last_synced_pack_version: None,
-            created_at: current_utc_iso8601(),
-        };
-        save_instance_metadata(&default_dir, &meta)?;
     }
 
     Ok(())
@@ -707,6 +676,8 @@ pub fn create_instance_with_loader_version(
         bundle_deostone_client: supports_bundled_deostone_client(trimmed_ver, loader),
         compact_object_headers: true,
         force_x11: false,
+        alsoft_driver: crate::linux_preflight::AlsoftDriver::Auto,
+        gpu_preference: None,
         hardware_tuned: false,
         sync_opt_out: false,
         use_shared_pools: true,
@@ -861,27 +832,23 @@ pub fn clone_instance(
         LaunchError::io(format!("failed to create {}", dest_dir.display()), e)
     })?;
 
+    let mut cow_latch = crate::pools::CowCopyLatch::new();
     for opt_file in ["options.txt", "optionsof.txt"] {
         let src_opt = source_dir.join(opt_file);
         if src_opt.is_file() {
             let dst_opt = dest_dir.join(opt_file);
-            fs::copy(&src_opt, &dst_opt).map_err(|e| {
-                LaunchError::io(
-                    format!("failed to copy {} -> {}", src_opt.display(), dst_opt.display()),
-                    e,
-                )
-            })?;
+            cow_latch.copy_file(&src_opt, &dst_opt)?;
         }
     }
 
     let src_config = source_dir.join("config");
     if src_config.is_dir() {
-        copy_dir_recursive(&src_config, &dest_dir.join("config"), false)?;
+        crate::pools::copy_dir_cow(&src_config, &dest_dir.join("config"))?;
     }
 
     let src_mods = source_dir.join("mods");
     if src_mods.is_dir() {
-        copy_dir_recursive(&src_mods, &dest_dir.join("mods"), true)?;
+        crate::pools::copy_dir_cow(&src_mods, &dest_dir.join("mods"))?;
     }
 
     let cloned = InstanceMetadata {
@@ -900,6 +867,8 @@ pub fn clone_instance(
         bundle_deostone_client: source.bundle_deostone_client,
         compact_object_headers: source.compact_object_headers,
         force_x11: source.force_x11,
+        alsoft_driver: source.alsoft_driver,
+        gpu_preference: source.gpu_preference,
         hardware_tuned: false,
         sync_opt_out: false,
         use_shared_pools: source.use_shared_pools,
@@ -917,8 +886,9 @@ pub fn clone_instance(
     Ok(cloned)
 }
 
-/// Deletes `<data_dir>/instances/<id>/` cleanly and returns a fallback active instance.
-pub fn delete_instance(layout: &DataLayout, id: &str) -> Result<InstanceMetadata> {
+/// Deletes `<data_dir>/instances/<id>/` cleanly and returns a fallback active instance,
+/// or `None` if the last remaining instance was deleted.
+pub fn delete_instance(layout: &DataLayout, id: &str) -> Result<Option<InstanceMetadata>> {
     let dir = layout.instance_dir(id);
     if !dir.exists() {
         return Err(LaunchError::Other(format!("instance '{id}' does not exist")));
@@ -927,14 +897,11 @@ pub fn delete_instance(layout: &DataLayout, id: &str) -> Result<InstanceMetadata
     crate::pools::safe_remove_instance_dir(&dir)?;
 
     let remaining = list_instances(layout)?;
-    let fallback = remaining
-        .into_iter()
-        .next()
-        .ok_or_else(|| LaunchError::Other("no fallback instance available".to_string()))?;
+    let fallback = remaining.into_iter().next();
 
     let mut cfg = crate::config::load_config(layout);
     if cfg.selected_instance_id.as_deref() == Some(id) {
-        cfg.selected_instance_id = Some(fallback.id.clone());
+        cfg.selected_instance_id = fallback.as_ref().map(|f| f.id.clone());
         let _ = crate::config::save_config(layout, &cfg);
     }
 

@@ -539,6 +539,8 @@ fn ornithe_v3_urls_and_performance_mod_stack() {
         vulkan_watchdog_eligible: false,
         log_file: instance_dir.join("logs").join("deostone-latest.log"),
         env_vars: BTreeMap::new(),
+        env_removals: Vec::new(),
+        preflight_notes: Vec::new(),
         jvm_flags: vec!["-Xms4G".to_string(), "-Xmx4G".to_string()],
         modern_jvm_args: vec![],
         extra_jvm_args: vec!["-Dfabric.fixPackageAccess=true".to_string()],
@@ -554,6 +556,7 @@ fn ornithe_v3_urls_and_performance_mod_stack() {
         auto_copy_screenshots: true,
         enable_sandbox: true,
         enable_gamemode: true,
+        enable_mangohud: false,
         force_x11: false,
         mc_version: "1.8.9".to_string(),
         sync_opt_out: false,
@@ -682,6 +685,7 @@ fn config_json_round_trip() {
         enable_sandbox: false,
         enable_vram_guard: true,
         enable_gamemode: true,
+        enable_mangohud: false,
         ui_scale: 1.25,
         settings_sync: Default::default(),
         shared_pools: Default::default(),
@@ -1283,6 +1287,8 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
         vulkan_watchdog_eligible: false,
         log_file: instance_dir.join("logs").join("deostone-latest.log"),
         env_vars: BTreeMap::new(),
+        env_removals: Vec::new(),
+        preflight_notes: Vec::new(),
         jvm_flags: vec!["-Xms4G".to_string(), "-Xmx4G".to_string()],
         modern_jvm_args: win_jvm,
         extra_jvm_args: vec!["-DFabricMcEmu=net.minecraft.client.main.Main".to_string()],
@@ -1298,6 +1304,7 @@ fn modern_arguments_rules_placeholders_and_java_selection() {
         auto_copy_screenshots: true,
         enable_sandbox: true,
         enable_gamemode: true,
+        enable_mangohud: false,
         force_x11: false,
         mc_version: "1.8.9".to_string(),
         sync_opt_out: false,
@@ -1664,9 +1671,26 @@ fn instance_clone_and_delete_preserve_config_and_skip_runtime_dirs() {
         assert!(!cloned_dir.join(skip).exists(), "{skip} must not be cloned");
     }
 
-    let fallback = delete_instance(&layout, &cloned.id).unwrap();
+    let fallback = delete_instance(&layout, &cloned.id).unwrap().expect("source instance remains");
     assert!(!cloned_dir.exists());
-    assert_ne!(fallback.id, cloned.id);
+    assert_eq!(fallback.id, src.id);
+
+    // Deleting the last remaining instance succeeds and returns None without re-seeding a default.
+    let after_last = delete_instance(&layout, &src.id).unwrap();
+    assert!(after_last.is_none());
+    assert!(list_instances(&layout).unwrap().is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn empty_instances_dir_does_not_auto_seed_default_instance() {
+    let root = temp_test_dir("deostone_empty_instances");
+    let layout = DataLayout { root: root.clone() };
+
+    let initial = list_instances(&layout).unwrap();
+    assert!(initial.is_empty(), "first launch should not auto-create 1.8.9 PvP");
+    assert!(!layout.instance_dir(DEFAULT_INSTANCE_ID).exists());
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -1689,6 +1713,8 @@ fn mrpack_export_plan_emits_manifest_and_unmatched_overrides() {
         bundle_deostone_client: true,
         compact_object_headers: true,
         force_x11: false,
+        alsoft_driver: deostone_launch::AlsoftDriver::Auto,
+        gpu_preference: None,
         hardware_tuned: false,
         sync_opt_out: false,
         use_shared_pools: true,
@@ -2535,6 +2561,8 @@ fn msa_vs_offline_launch_args_and_debug_redaction() {
         vulkan_watchdog_eligible: false,
         log_file: instance_dir.join("logs").join("deostone-latest.log"),
         env_vars: BTreeMap::new(),
+        env_removals: Vec::new(),
+        preflight_notes: Vec::new(),
         jvm_flags: Vec::new(),
         modern_jvm_args: Vec::new(),
         extra_jvm_args: Vec::new(),
@@ -2550,6 +2578,7 @@ fn msa_vs_offline_launch_args_and_debug_redaction() {
         auto_copy_screenshots: true,
         enable_sandbox: true,
         enable_gamemode: true,
+        enable_mangohud: false,
         force_x11: false,
         mc_version: "1.8.9".to_string(),
         sync_opt_out: false,
@@ -4137,4 +4166,372 @@ fn c2me_and_sodium_thread_budget_math_and_idempotent_mergers() {
     assert_eq!(gm_args, vec!["/usr/bin/java", "-Xmx6G", "-version"]);
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn linux_mc_312230_wayland_scrub_and_legacy_xrandr_guard() {
+    // MC-312230: Force X11 on Wayland removes WAYLAND_DISPLAY and forces XDG_SESSION_TYPE=x11.
+    let mut env_vars = BTreeMap::new();
+    env_vars.insert("WAYLAND_DISPLAY".to_string(), "wayland-0".to_string());
+    let mut removals = Vec::new();
+    deostone_launch::apply_linux_display_env(&mut env_vars, &mut removals, true, false, true);
+    assert_eq!(env_vars.get("SDL_VIDEO_DRIVER").map(String::as_str), Some("x11"));
+    assert_eq!(env_vars.get("XDG_SESSION_TYPE").map(String::as_str), Some("x11"));
+    assert!(!env_vars.contains_key("WAYLAND_DISPLAY"));
+    assert!(removals.iter().any(|k| k == "WAYLAND_DISPLAY"));
+
+    // MC-312230: Forced OpenGL on Wayland also scrubs WAYLAND_DISPLAY without needing SDL_VIDEO_DRIVER.
+    let mut env_gl = BTreeMap::new();
+    let mut removals_gl = Vec::new();
+    deostone_launch::apply_linux_display_env(&mut env_gl, &mut removals_gl, false, true, true);
+    assert!(!env_gl.contains_key("SDL_VIDEO_DRIVER"));
+    assert_eq!(env_gl.get("XDG_SESSION_TYPE").map(String::as_str), Some("x11"));
+    assert!(removals_gl.iter().any(|k| k == "WAYLAND_DISPLAY"));
+
+    // Legacy <1.13 Wayland xrandr guard
+    assert!(deostone_launch::is_legacy_pre_1_13_mc_version("1.8.9"));
+    assert!(deostone_launch::is_legacy_pre_1_13_mc_version("1.12.2"));
+    assert!(!deostone_launch::is_legacy_pre_1_13_mc_version("1.13"));
+    assert!(!deostone_launch::is_legacy_pre_1_13_mc_version("26.4"));
+
+    let err = deostone_launch::check_legacy_wayland_xrandr("1.8.9", true, false).unwrap_err();
+    assert!(err.to_string().contains("xorg-xrandr"));
+    assert!(deostone_launch::check_legacy_wayland_xrandr("1.8.9", true, true).is_ok());
+    assert!(deostone_launch::check_legacy_wayland_xrandr("1.8.9", false, false).is_ok());
+    assert!(deostone_launch::check_legacy_wayland_xrandr("26.4", true, false).is_ok());
+}
+
+#[test]
+fn linux_openal_guard_scheduler_suppression_mangohud_and_bwrap_fallback() {
+    // PipeWire / OpenAL guard
+    let mut jvm_flags = vec!["-Xmx4G".to_string()];
+    let mut env_vars = BTreeMap::new();
+    let warn = deostone_launch::apply_linux_openal_args_and_env(
+        &mut jvm_flags,
+        &mut env_vars,
+        Some(Path::new("/usr/lib/libopenal.so.1")),
+        deostone_launch::AlsoftDriver::PipeWire,
+        true,
+    );
+    assert!(jvm_flags.iter().any(|f| f == "-Dorg.lwjgl.openal.libname=/usr/lib/libopenal.so.1"));
+    assert_eq!(env_vars.get("ALSOFT_DRIVERS").map(String::as_str), Some("pipewire"));
+    assert!(warn.as_deref().is_some_and(|w| w.contains(".alsoftrc")));
+
+    // GameMode auto-suppressed when ananicy-cpp is active
+    let (gm_suppressed, note_suppressed) = deostone_launch::resolve_gamemode_plan(
+        true,
+        true,
+        Some(Path::new("/usr/bin/gamemoderun")),
+    );
+    assert!(gm_suppressed.is_none());
+    assert!(note_suppressed.as_deref().is_some_and(|n| n.contains("ananicy-cpp")));
+
+    let (gm_active, note_active) = deostone_launch::resolve_gamemode_plan(
+        true,
+        false,
+        Some(Path::new("/usr/bin/gamemoderun")),
+    );
+    assert_eq!(gm_active, Some(PathBuf::from("/usr/bin/gamemoderun")));
+    assert!(note_active.as_deref().is_some_and(|n| n.contains("GameMode active")));
+
+    // API-aware MangoHud: Vulkan sets MANGOHUD=1 directly without wrapper
+    let mut vk_env = BTreeMap::new();
+    let (vk_prog, vk_args, vk_note) = deostone_launch::apply_mangohud_plan(
+        true,
+        true,
+        Some(Path::new("/usr/bin/mangohud")),
+        PathBuf::from("/usr/bin/java"),
+        vec!["-version".to_string()],
+        &mut vk_env,
+    );
+    assert_eq!(vk_prog, PathBuf::from("/usr/bin/java"));
+    assert_eq!(vk_args, vec!["-version"]);
+    assert_eq!(vk_env.get("MANGOHUD").map(String::as_str), Some("1"));
+    assert!(!vk_env.contains_key("MANGOHUD_DLSYM"));
+    assert!(vk_note.as_deref().is_some_and(|n| n.contains("MANGOHUD=1")));
+
+    // API-aware MangoHud: OpenGL wraps with `mangohud --dlsym` and MANGOHUD_DLSYM=1
+    let mut gl_env = BTreeMap::new();
+    let (gl_prog, gl_args, gl_note) = deostone_launch::apply_mangohud_plan(
+        true,
+        false,
+        Some(Path::new("/usr/bin/mangohud")),
+        PathBuf::from("/usr/bin/java"),
+        vec!["-version".to_string()],
+        &mut gl_env,
+    );
+    assert_eq!(gl_prog, PathBuf::from("/usr/bin/mangohud"));
+    assert_eq!(gl_args, vec!["--dlsym", "/usr/bin/java", "-version"]);
+    assert_eq!(gl_env.get("MANGOHUD_DLSYM").map(String::as_str), Some("1"));
+    assert!(gl_note.as_deref().is_some_and(|n| n.contains("--dlsym")));
+
+    // bwrap capability probe fallback when userns is blocked
+    let ctx = deostone_launch::SandboxContext {
+        instance_dir: PathBuf::from("/tmp/inst"),
+        data_root: PathBuf::from("/tmp/data"),
+        home_dir: Some(PathBuf::from("/tmp/home")),
+        xdg_runtime_dir: None,
+        wayland_display: None,
+        pulse_server: None,
+        display: None,
+        shared_pools: deostone_launch::SharedPoolsConfig::default(),
+    };
+    let prepared = deostone_launch::prepare_linux_sandbox_command(
+        &ctx,
+        Some(PathBuf::from("/usr/bin/bwrap")),
+        false,
+        Path::new("/usr/bin/java"),
+        &["-version".to_string()],
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(prepared.program, PathBuf::from("/usr/bin/java"));
+    assert_eq!(prepared.args, vec!["-version"]);
+    assert!(prepared
+        .log_note
+        .as_deref()
+        .is_some_and(|n| n.contains("bwrap capability probe failed")));
+
+    // sched_ext sysfs parsing & runtime summary
+    assert_eq!(
+        deostone_launch::parse_sched_ext_info(Some("enabled\n"), Some("scx_lavd\n")).as_deref(),
+        Some("scx_lavd")
+    );
+    assert_eq!(
+        deostone_launch::parse_sched_ext_info(Some("disabled"), Some("scx_lavd")),
+        None
+    );
+    let rt = deostone_launch::LinuxRuntimeState {
+        display_session: "Wayland".to_string(),
+        sched_ext_state: Some("enabled".to_string()),
+        sched_ext_ops: Some("scx_bpfland".to_string()),
+        ananicy_cpp_active: true,
+    };
+    assert_eq!(
+        rt.summary_line(),
+        "Wayland · sched_ext: scx_bpfland · ananicy-cpp: active"
+    );
+}
+
+#[test]
+fn milestone54_pci_gpu_selector_nvidia_vs_mesa_opengl_and_vulkan() {
+    use std::collections::BTreeMap;
+
+    let gpus = vec![
+        deostone_launch::DetectedLinuxGpu {
+            pci_slot: "0000:06:00.0".to_string(),
+            vendor_id: "1002".to_string(),
+            device_id: "164e".to_string(),
+            driver: "amdgpu".to_string(),
+            boot_vga: true,
+            label: "AMD (amdgpu · 0000:06:00.0 · iGPU/Primary)".to_string(),
+        },
+        deostone_launch::DetectedLinuxGpu {
+            pci_slot: "0000:01:00.0".to_string(),
+            vendor_id: "10de".to_string(),
+            device_id: "2684".to_string(),
+            driver: "nvidia".to_string(),
+            boot_vga: false,
+            label: "NVIDIA (nvidia · 0000:01:00.0 · dGPU)".to_string(),
+        },
+        deostone_launch::DetectedLinuxGpu {
+            pci_slot: "0000:03:00.0".to_string(),
+            vendor_id: "1002".to_string(),
+            device_id: "744c".to_string(),
+            driver: "amdgpu".to_string(),
+            boot_vga: false,
+            label: "AMD (amdgpu · 0000:03:00.0 · dGPU)".to_string(),
+        },
+    ];
+
+    // 1. Proprietary NVIDIA dGPU (OpenGL) - must never mix DRI_PRIME
+    let mut env = BTreeMap::new();
+    env.insert("DRI_PRIME".to_string(), "1".to_string());
+    let mut removals = Vec::new();
+    let note = deostone_launch::apply_linux_gpu_preference_env(
+        Some("0000:01:00.0"),
+        &gpus,
+        false,
+        false,
+        &mut env,
+        &mut removals,
+    );
+    assert!(note.is_some());
+    assert_eq!(env.get("__NV_PRIME_RENDER_OFFLOAD").map(String::as_str), Some("1"));
+    assert_eq!(env.get("__GLX_VENDOR_LIBRARY_NAME").map(String::as_str), Some("nvidia"));
+    assert!(!env.contains_key("DRI_PRIME"));
+    assert!(removals.iter().any(|k| k == "DRI_PRIME"));
+
+    // 2. Proprietary NVIDIA dGPU (Vulkan inside Flatpak)
+    let mut env_vk_fp = BTreeMap::new();
+    let mut rem_vk_fp = Vec::new();
+    deostone_launch::apply_linux_gpu_preference_env(
+        Some("0000:01:00.0"),
+        &gpus,
+        true,
+        true,
+        &mut env_vk_fp,
+        &mut rem_vk_fp,
+    );
+    assert_eq!(env_vk_fp.get("__NV_PRIME_RENDER_OFFLOAD").map(String::as_str), Some("1"));
+    assert_eq!(env_vk_fp.get("__VK_LAYER_NV_optimus").map(String::as_str), Some("NVIDIA_only"));
+    assert_eq!(
+        env_vk_fp.get("VK_LOADER_DRIVERS_SELECT").map(String::as_str),
+        Some("nvidia_icd.json")
+    );
+    assert!(!env_vk_fp.contains_key("__GLX_VENDOR_LIBRARY_NAME"));
+
+    // 3. Mesa dGPU (OpenGL)
+    let mut env_mesa_gl = BTreeMap::new();
+    let mut rem_mesa_gl = Vec::new();
+    deostone_launch::apply_linux_gpu_preference_env(
+        Some("0000:03:00.0"),
+        &gpus,
+        false,
+        false,
+        &mut env_mesa_gl,
+        &mut rem_mesa_gl,
+    );
+    assert_eq!(
+        env_mesa_gl.get("DRI_PRIME").map(String::as_str),
+        Some("pci-0000_03_00_0")
+    );
+    assert!(!env_mesa_gl.contains_key("__NV_PRIME_RENDER_OFFLOAD"));
+
+    // 4. Mesa iGPU (Vulkan) - trailing `!` + non_NVIDIA_only
+    let mut env_igpu_vk = BTreeMap::new();
+    let mut rem_igpu_vk = Vec::new();
+    deostone_launch::apply_linux_gpu_preference_env(
+        Some("0000:06:00.0"),
+        &gpus,
+        true,
+        false,
+        &mut env_igpu_vk,
+        &mut rem_igpu_vk,
+    );
+    assert_eq!(
+        env_igpu_vk.get("MESA_VK_DEVICE_SELECT").map(String::as_str),
+        Some("1002:164e!")
+    );
+    assert_eq!(
+        env_igpu_vk.get("__VK_LAYER_NV_optimus").map(String::as_str),
+        Some("non_NVIDIA_only")
+    );
+
+    // 5. Auto leaves env untouched
+    let mut env_auto = BTreeMap::new();
+    let mut rem_auto = Vec::new();
+    assert!(deostone_launch::apply_linux_gpu_preference_env(
+        Some("Auto"),
+        &gpus,
+        true,
+        false,
+        &mut env_auto,
+        &mut rem_auto,
+    )
+    .is_none());
+    assert!(env_auto.is_empty());
+}
+
+#[test]
+fn milestone54_copy_dir_cow_cloning_and_probe_latch_fallback() {
+    let base = temp_test_dir("m54-cow");
+    let src = base.join("src");
+    let dst = base.join("dst");
+    fs::create_dir_all(src.join("nested")).unwrap();
+    fs::write(src.join("a.txt"), b"alpha").unwrap();
+    fs::write(src.join("b.txt"), b"beta").unwrap();
+    fs::write(src.join("nested").join("c.txt"), b"gamma").unwrap();
+
+    // Simulate EOPNOTSUPP on first probe: latch must trip after 1 call, skipping probe for remaining files.
+    let mut probe_calls = 0usize;
+    let latched = deostone_launch::copy_dir_cow_with_probe(&src, &dst, |_s, _d| {
+        probe_calls += 1;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "EOPNOTSUPP simulated",
+        ))
+    })
+    .unwrap();
+    assert!(latched);
+    assert_eq!(probe_calls, 1, "probe-and-latch must only probe once when unsupported");
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"beta");
+    assert_eq!(fs::read(dst.join("nested").join("c.txt")).unwrap(), b"gamma");
+
+    // Real copy_dir_cow end-to-end
+    let dst2 = base.join("dst2");
+    deostone_launch::copy_dir_cow(&src, &dst2).unwrap();
+    assert_eq!(fs::read(dst2.join("nested").join("c.txt")).unwrap(), b"gamma");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn milestone54_zgc_version_gating_thp_sysfs_and_malloc_arena_cap() {
+    use std::collections::BTreeMap;
+
+    // 1. Java 21..=22 gets -XX:+ZGenerational; Java 23..=25 and >=26 strictly omit it.
+    let mut flags_21 = vec!["-XX:+UseZGC".to_string(), "-XX:-ZUncommit".to_string()];
+    deostone_launch::apply_version_gated_zgc_flags(&mut flags_21, 21);
+    assert!(flags_21.contains(&"-XX:+UseZGC".to_string()));
+    assert!(flags_21.contains(&"-XX:+ZGenerational".to_string()));
+
+    let mut flags_25 = vec![
+        "-XX:+UseZGC".to_string(),
+        "-XX:+ZGenerational".to_string(),
+        "-XX:-ZUncommit".to_string(),
+    ];
+    deostone_launch::apply_version_gated_zgc_flags(&mut flags_25, 25);
+    assert!(flags_25.contains(&"-XX:+UseZGC".to_string()));
+    assert!(!flags_25.contains(&"-XX:+ZGenerational".to_string()));
+
+    let mut flags_26 = vec![
+        "-XX:+UseZGC".to_string(),
+        "-XX:+ZGenerational".to_string(),
+    ];
+    deostone_launch::apply_version_gated_zgc_flags(&mut flags_26, 26);
+    assert!(flags_26.contains(&"-XX:+UseZGC".to_string()));
+    assert!(!flags_26.contains(&"-XX:+ZGenerational".to_string()));
+
+    // 2. THP sysfs parser & guardrails
+    let thp_good = deostone_launch::ThpSysfsConfig {
+        enabled: Some("always [madvise] never\n".to_string()),
+        shmem_enabled: Some("always [within_size] advise never deny force\n".to_string()),
+        defrag: Some("always [defer] defer+madvise madvise never\n".to_string()),
+    };
+    assert!(deostone_launch::should_enable_thp(&thp_good, true));
+    assert!(deostone_launch::should_enable_thp(&thp_good, false));
+
+    let mut thp_flags = vec!["-XX:+UseZGC".to_string()];
+    assert!(deostone_launch::apply_linux_thp_flags(&mut thp_flags, &thp_good));
+    assert!(thp_flags.contains(&"-XX:+UseLargePages".to_string()));
+    assert!(thp_flags.contains(&"-XX:+UseTransparentHugePages".to_string()));
+
+    // defrag=always must be rejected to prevent compact_stall micro-freezes
+    let thp_defrag_always = deostone_launch::ThpSysfsConfig {
+        enabled: Some("always [madvise] never".to_string()),
+        shmem_enabled: Some("always [within_size] advise never deny force".to_string()),
+        defrag: Some("[always] defer defer+madvise madvise never".to_string()),
+    };
+    assert!(!deostone_launch::should_enable_thp(&thp_defrag_always, true));
+    assert!(!deostone_launch::should_enable_thp(&thp_defrag_always, false));
+
+    // shmem_enabled=never must be rejected for ZGC, but allowed for G1GC
+    let thp_shmem_never = deostone_launch::ThpSysfsConfig {
+        enabled: Some("[always] madvise never".to_string()),
+        shmem_enabled: Some("always within_size advise [never] deny force".to_string()),
+        defrag: Some("always defer defer+madvise madvise [never]".to_string()),
+    };
+    assert!(!deostone_launch::should_enable_thp(&thp_shmem_never, true));
+    assert!(deostone_launch::should_enable_thp(&thp_shmem_never, false));
+
+    // 3. MALLOC_ARENA_MAX=4 default cap without overriding user setting
+    let mut env_default = BTreeMap::new();
+    deostone_launch::apply_linux_malloc_arena_cap(&mut env_default, false);
+    assert_eq!(env_default.get("MALLOC_ARENA_MAX").map(String::as_str), Some("4"));
+
+    let mut env_host_set = BTreeMap::new();
+    deostone_launch::apply_linux_malloc_arena_cap(&mut env_host_set, true);
+    assert!(!env_host_set.contains_key("MALLOC_ARENA_MAX"));
 }

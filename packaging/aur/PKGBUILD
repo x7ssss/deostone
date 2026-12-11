@@ -1,0 +1,29 @@
+# Maintainer: x7sss <https://github.com/x7ssss/deostone>
+pkgname=deostone-bin
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Minimalist native Rust Minecraft launcher with hardware auto-tuning"
+arch=('x86_64')
+url="https://github.com/x7ssss/deostone"
+license=('GPL-3.0-only')
+depends=('libxkbcommon' 'fontconfig' 'freetype2')
+optdepends=(
+    'gamemode: Feral GameMode integration'
+    'mangohud: Performance HUD overlay'
+    'bubblewrap: Sandboxed Shared Asset Pools'
+)
+provides=('deostone')
+conflicts=('deostone')
+options=('!strip')
+source=("deostone-${pkgver}-linux-x64.tar.gz::${url}/releases/download/v${pkgver}/deostone-linux-x64.tar.gz")
+# Update from SHA256SUMS.txt published with the v1.2.0 GitHub Release.
+sha256sums=('SKIP')
+
+package() {
+    install -Dm755 "${srcdir}/deostone-gui" "${pkgdir}/usr/bin/deostone-gui"
+    install -Dm755 "${srcdir}/deostone" "${pkgdir}/usr/bin/deostone"
+    install -Dm644 "${srcdir}/deostone-gui.desktop" "${pkgdir}/usr/share/applications/deostone-gui.desktop"
+    install -Dm644 "${srcdir}/deostone-gui.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/deostone-gui.png"
+    install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "${srcdir}/PRIVACY.md" "${pkgdir}/usr/share/doc/${pkgname}/PRIVACY.md"
+}

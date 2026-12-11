@@ -671,6 +671,135 @@ pub fn sync_all_instances_to_pool(
     Ok(report)
 }
 
+/// Returns `true` when an I/O error indicates CoW reflink (`FICLONE`) is unsupported
+/// on the source/destination filesystem (`EXDEV`, `EOPNOTSUPP`, `EINVAL`, or `ErrorKind::Unsupported`).
+pub fn is_reflink_unsupported_error(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // EXDEV=18, EINVAL=22, ENOTSUP=45 (macOS/BSD), EOPNOTSUPP=95 (Linux)
+        if let Some(code) = err.raw_os_error() {
+            if matches!(code, 18 | 22 | 45 | 95) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Probe-and-latch helper for Btrfs/XFS `FICLONE` CoW file copying.
+///
+/// Probes `reflink_copy::reflink_or_copy` on the first file; if the filesystem falls back to
+/// copy (`Ok(Some(_))`) or returns `EXDEV`/`EOPNOTSUPP`/`EINVAL`, latches to `std::fs::copy`
+/// for all remaining files so bulk copies never pay repeated failing ioctls.
+#[derive(Debug, Default)]
+pub struct CowCopyLatch {
+    latched_to_copy: bool,
+}
+
+impl CowCopyLatch {
+    pub fn new() -> Self {
+        Self {
+            latched_to_copy: false,
+        }
+    }
+
+    pub fn is_latched_to_copy(&self) -> bool {
+        self.latched_to_copy
+    }
+
+    pub fn copy_file(&mut self, src: &Path, dst: &Path) -> Result<()> {
+        self.copy_file_with_probe(src, dst, |s, d| reflink_copy::reflink_or_copy(s, d))
+    }
+
+    pub fn copy_file_with_probe<F>(&mut self, src: &Path, dst: &Path, mut probe_op: F) -> Result<()>
+    where
+        F: FnMut(&Path, &Path) -> std::io::Result<Option<u64>>,
+    {
+        if !self.latched_to_copy {
+            match probe_op(src, dst) {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) => {
+                    self.latched_to_copy = true;
+                    return Ok(());
+                }
+                Err(e) if is_reflink_unsupported_error(&e) => {
+                    self.latched_to_copy = true;
+                }
+                Err(e) => {
+                    return Err(LaunchError::io(
+                        format!("failed to copy {} -> {}", src.display(), dst.display()),
+                        e,
+                    ));
+                }
+            }
+        }
+        fs::copy(src, dst).map_err(|e| {
+            LaunchError::io(
+                format!("failed to copy {} -> {}", src.display(), dst.display()),
+                e,
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// Recursively copies `src` into `dst` using Btrfs/XFS `FICLONE` CoW reflinks with a
+/// probe-and-latch fallback to `std::fs::copy` on unsupported filesystems.
+///
+/// Never sets `chattr +C` (NOCOW) on any directory or file.
+pub fn copy_dir_cow(src: &Path, dst: &Path) -> Result<()> {
+    let mut latch = CowCopyLatch::new();
+    copy_dir_cow_inner(src, dst, &mut latch, &mut |s, d| {
+        reflink_copy::reflink_or_copy(s, d)
+    })
+}
+
+/// Testable variant of [`copy_dir_cow`] accepting a custom reflink probe closure and returning
+/// whether the latch tripped to `std::fs::copy`.
+pub fn copy_dir_cow_with_probe<F>(src: &Path, dst: &Path, mut probe_op: F) -> Result<bool>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<Option<u64>>,
+{
+    let mut latch = CowCopyLatch::new();
+    copy_dir_cow_inner(src, dst, &mut latch, &mut probe_op)?;
+    Ok(latch.is_latched_to_copy())
+}
+
+fn copy_dir_cow_inner<F>(
+    src: &Path,
+    dst: &Path,
+    latch: &mut CowCopyLatch,
+    probe_op: &mut F,
+) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<Option<u64>>,
+{
+    fs::create_dir_all(dst).map_err(|e| {
+        LaunchError::io(format!("failed to create directory {}", dst.display()), e)
+    })?;
+    let entries = fs::read_dir(src)
+        .map_err(|e| LaunchError::io(format!("failed to read directory {}", src.display()), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            LaunchError::io(format!("failed reading entry in {}", src.display()), e)
+        })?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_cow_inner(&path, &target, latch, probe_op)?;
+        } else if path.is_file() {
+            latch.copy_file_with_probe(&path, &target, |s, d| probe_op(s, d))?;
+        }
+    }
+    Ok(())
+}
+
 fn ensure_same_volume_hardlink_or_copy(blob: &Path, dest: &Path, expected_sha256: &str) -> Result<()> {
     if dest.exists() {
         if let Ok(existing_hash) = compute_file_sha256(dest) {
@@ -683,7 +812,7 @@ fn ensure_same_volume_hardlink_or_copy(blob: &Path, dest: &Path, expected_sha256
     if fs::hard_link(blob, dest).is_ok() {
         return Ok(());
     }
-    fs::copy(blob, dest).map_err(|e| {
+    reflink_copy::reflink_or_copy(blob, dest).map_err(|e| {
         LaunchError::io(
             format!(
                 "failed to materialize pool view {} -> {}",
@@ -742,7 +871,7 @@ pub fn verified_copy_blob(blob: &Path, dest: &Path) -> Result<LinkStrategy> {
     }
     let expected_hash = compute_file_sha256(blob)?;
     let tmp = dest.with_extension("zip.part");
-    fs::copy(blob, &tmp).map_err(|e| {
+    reflink_copy::reflink_or_copy(blob, &tmp).map_err(|e| {
         LaunchError::io(
             format!("failed to copy {} -> {}", blob.display(), tmp.display()),
             e,
@@ -1038,25 +1167,43 @@ pub fn prepare_instance_pools(
 
     #[cfg(not(windows))]
     {
+        let bwrap_ready = crate::linux_preflight::is_bwrap_usable();
         if effective.share_resource_packs {
             prepare_pack_dir_posix(data_root, instance_dir, PoolKind::ResourcePacks)?;
+            if !bwrap_ready {
+                materialize_pack_dir_posix_fallback(
+                    data_root,
+                    instance_dir,
+                    PoolKind::ResourcePacks,
+                    &mut report,
+                )?;
+            }
         }
         if effective.share_shader_packs {
             prepare_pack_dir_posix(data_root, instance_dir, PoolKind::ShaderPacks)?;
-            let upper = instance_shader_overlay_upper(instance_dir);
-            let work = instance_shader_overlay_work(instance_dir);
-            fs::create_dir_all(&upper).map_err(|e| {
-                LaunchError::io(
-                    format!("failed to create shader overlay upper {}", upper.display()),
-                    e,
-                )
-            })?;
-            fs::create_dir_all(&work).map_err(|e| {
-                LaunchError::io(
-                    format!("failed to create shader overlay work {}", work.display()),
-                    e,
-                )
-            })?;
+            if bwrap_ready {
+                let upper = instance_shader_overlay_upper(instance_dir);
+                let work = instance_shader_overlay_work(instance_dir);
+                fs::create_dir_all(&upper).map_err(|e| {
+                    LaunchError::io(
+                        format!("failed to create shader overlay upper {}", upper.display()),
+                        e,
+                    )
+                })?;
+                fs::create_dir_all(&work).map_err(|e| {
+                    LaunchError::io(
+                        format!("failed to create shader overlay work {}", work.display()),
+                        e,
+                    )
+                })?;
+            } else {
+                materialize_pack_dir_posix_fallback(
+                    data_root,
+                    instance_dir,
+                    PoolKind::ShaderPacks,
+                    &mut report,
+                )?;
+            }
         }
         if effective.share_screenshots {
             let pool_shots = pool_screenshots_dir(data_root);
@@ -1075,7 +1222,9 @@ pub fn prepare_instance_pools(
             })?;
             migrate_local_files_into_pool_no_overwrite(&inst_shots, &pool_shots)?;
         }
-        validate_bwrap_pool_mount_paths(data_root, instance_dir, effective)?;
+        if bwrap_ready {
+            validate_bwrap_pool_mount_paths(data_root, instance_dir, effective)?;
+        }
     }
 
     Ok(report)
@@ -1185,6 +1334,46 @@ fn prepare_pack_dir_posix(data_root: &Path, instance_dir: &Path, kind: PoolKind)
     let _ = ingest_pack_dir_with_index(data_root, instance_dir, kind, &mut index, &mut index_dirty)?;
     if index_dirty {
         save_pool_index(data_root, &index)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn materialize_pack_dir_posix_fallback(
+    data_root: &Path,
+    instance_dir: &Path,
+    kind: PoolKind,
+    report: &mut PoolMaterializeReport,
+) -> Result<()> {
+    let inst_dir = instance_dir.join(kind.subdir_name());
+    let pool_view = pool_kind_dir(data_root, kind);
+    let Ok(entries) = fs::read_dir(&pool_view) else {
+        return Ok(());
+    };
+    let mut cow_latch = CowCopyLatch::new();
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&src) else {
+            continue;
+        };
+        let dest = inst_dir.join(entry.file_name());
+        if dest.exists() {
+            continue;
+        }
+        if meta.is_dir() {
+            copy_dir_cow(&src, &dest)?;
+            report.record(LinkStrategy::VerifiedCopy);
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        if fs::hard_link(&src, &dest).is_ok() {
+            report.record(LinkStrategy::HardLink);
+        } else {
+            cow_latch.copy_file(&src, &dest)?;
+            report.record(LinkStrategy::VerifiedCopy);
+        }
     }
     Ok(())
 }

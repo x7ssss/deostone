@@ -282,7 +282,7 @@ pub fn generate_jvm_profile(hw: &HardwareProfile, gc: GcKind, jdk_major: u32) ->
         }
         GcKind::GenZGC => {
             flags.push("-XX:+UseZGC".to_string());
-            if jdk_major == 21 {
+            if (21..=22).contains(&jdk_major) {
                 flags.push("-XX:+ZGenerational".to_string());
             }
             flags.push("-XX:-ZUncommit".to_string());
@@ -682,8 +682,10 @@ pub fn sanitize_jvm_flags(
 
     let mut out = Vec::with_capacity(flags.len() + 3);
     for flag in flags {
-        // Never allow -XX:+ZGenerational on JDK >= 23, or outside JDK 21 ZGC.
-        if flag == "-XX:+ZGenerational" && (jdk_major >= 23 || jdk_major != 21 || !zgc_active) {
+        // Never allow -XX:+ZGenerational on JDK >= 23, or outside JDK 21..=22 ZGC.
+        if flag == "-XX:+ZGenerational"
+            && (jdk_major >= 23 || !(21..=22).contains(&jdk_major) || !zgc_active)
+        {
             continue;
         }
         // Never allow -XX:+UseCompactObjectHeaders on JDK < 25 or when opted out.
@@ -775,7 +777,7 @@ pub fn generate_modern_java25_jvm_profile(
                 format!("-Xmx{}", format_heap_arg(xmx)),
                 "-XX:+UseZGC".to_string(),
             ];
-            if jdk_major == 21 {
+            if (21..=22).contains(&jdk_major) {
                 f.push("-XX:+ZGenerational".to_string());
             }
             f.push("-XX:+AlwaysPreTouch".to_string());
@@ -795,7 +797,7 @@ pub fn generate_modern_java25_jvm_profile(
                 format!("-Xmx{}", format_heap_arg(xmx)),
                 "-XX:+UseZGC".to_string(),
             ];
-            if jdk_major == 21 {
+            if (21..=22).contains(&jdk_major) {
                 f.push("-XX:+ZGenerational".to_string());
             }
             f.push("-XX:+AlwaysPreTouch".to_string());

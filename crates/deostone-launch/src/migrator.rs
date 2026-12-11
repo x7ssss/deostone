@@ -842,6 +842,8 @@ pub async fn execute_instance_migration(
             && supports_bundled_deostone_client(target_mc, source.loader),
         compact_object_headers: source.compact_object_headers,
         force_x11: source.force_x11,
+        alsoft_driver: source.alsoft_driver,
+        gpu_preference: source.gpu_preference,
         hardware_tuned: false,
         sync_opt_out: source.sync_opt_out,
         use_shared_pools: source.use_shared_pools,

@@ -454,6 +454,14 @@ fn print_text(profile: &PerformanceProfile) {
     let hw = &profile.hardware;
     println!("=== deostone Hardware Probe ===");
     println!("OS / Session : {:?} / {:?}", hw.os, hw.display_session);
+    #[cfg(target_os = "linux")]
+    {
+        let rt = deostone_launch::detect_linux_runtime_state();
+        let summary = rt.summary_line();
+        if !summary.is_empty() {
+            println!("Linux Runtime: {summary}");
+        }
+    }
     println!(
         "CPU          : {} ({} physical cores / {} threads)",
         hw.cpu_brand, hw.physical_cores, hw.logical_threads
